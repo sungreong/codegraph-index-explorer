@@ -1,0 +1,13 @@
+{
+  "name": "codegraph-memory-driver",
+  "displayName": "Codegraph Memory Driver",
+  "version": "0.0.1",
+  "publisher": "local-tests",
+  "engines": {
+    "vscode": "^1.92.0"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js"
+}

@@ -2,7 +2,7 @@
   "name": "codegraph-index-explorer",
   "displayName": "Codegraph Explorer",
   "description": "Explore existing .codegraph indexes in VS Code, inspect graph context, and copy agent-ready code locations.",
-  "version": "0.0.65",
+  "version": "0.0.71",
   "publisher": "datanewbie-labs",
   "icon": "resources/codegraph-index-explorer.png",
   "license": "MIT",
@@ -43,7 +43,6 @@
     "theme": "dark"
   },
   "activationEvents": [
-    "workspaceContains:.codegraph",
     "onCommand:codegraph.search",
     "onCommand:codegraph.openGraph",
     "onCommand:codegraph.openDashboard",
@@ -51,6 +50,8 @@
     "onCommand:codegraph.listFiles",
     "onCommand:codegraph.refresh",
     "onCommand:codegraph.syncBundledSkills",
+    "onCommand:codegraph.copySetupPrompt",
+    "onCommand:codegraph.openSetupGuide",
     "onView:codegraph.actions"
   ],
   "main": "./out/extension.js",
@@ -97,8 +98,7 @@
       {
         "command": "codegraph.search",
         "key": "ctrl+alt+g",
-        "mac": "cmd+alt+g",
-        "when": "codegraph.active"
+        "mac": "cmd+alt+g"
       }
     ],
     "viewsContainers": {
@@ -136,19 +136,23 @@
         },
         "codegraph.preloadOnActivation": {
           "type": "boolean",
-          "default": true,
-          "description": "Preload Codegraph status and indexed files after activation so dashboard and side-bar interactions feel faster."
+          "default": false,
+          "deprecationMessage": "Codegraph now loads workspace data on demand. This setting is retained only for compatibility and has no effect.",
+          "description": "Deprecated compatibility setting. Codegraph workspace data is loaded only when a Codegraph command or view is used."
         }
       }
     }
   },
   "scripts": {
+    "test:search": "node test/codeSearch.test.js && node test/dashboardSearchRuntime.test.js && node test/quickSearch.test.js",
+    "test:graph-ux": "node test/graphSourcePreview.test.js && node test/graphPanelLifecycle.test.js && npm run test:search",
     "compile": "tsc -p ./",
     "sync:vis-network": "node scripts/sync-vis-network.js",
     "test:skills": "node scripts/validate-codegraph-skills.js",
-    "package": "npm test && vsce package --no-dependencies --allow-missing-repository",
+    "verify:release": "node scripts/verify-release-metadata.js",
+    "package": "npm run verify:release && npm test && vsce package --no-dependencies --allow-missing-repository",
     "test:extension": "npm run compile && node test/vscode/runSmokeTest.js",
-    "test": "npm run compile && npm run test:skills && node test/packageActivation.test.js && node test/codegraphJson.test.js && node test/codegraphResults.test.js && node test/codegraphPath.test.js && node test/codegraphCommand.test.js && node test/codegraphWorkspace.test.js && node test/codegraphSkills.test.js && node test/dashboardHtml.test.js && node test/dashboardAssets.test.js && node test/sidebarView.test.js && node test/visNetworkAsset.test.js && node test/graphHtml.test.js && node test/graphAssets.test.js && node test/graphRuntime.test.js",
+    "test": "npm run compile && npm run test:skills && node test/packageActivation.test.js && node test/lazyLoading.test.js && node test/boundedCache.test.js && node test/codegraphJson.test.js && node test/codegraphResults.test.js && node test/codegraphPath.test.js && node test/codegraphCommand.test.js && node test/codegraphWorkspace.test.js && node test/codegraphSkills.test.js && node test/dashboardHtml.test.js && node test/dashboardAssets.test.js && node test/sidebarView.test.js && node test/visNetworkAsset.test.js && node test/graphHtml.test.js && node test/graphAssets.test.js && node test/graphRuntime.test.js && npm run test:graph-ux",
     "watch": "tsc -watch -p ./",
     "vscode:prepublish": "npm run sync:vis-network && npm run compile"
   },

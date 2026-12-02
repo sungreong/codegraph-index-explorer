@@ -1,5 +1,68 @@
 # Change Log
 
+## [0.0.71] - 2026-12-01
+
+- Defers the Graph Explorer canvas library until a graph is requested and loads it alongside the data. The start screen opens independently.
+- Applies initial node and edge styles during graph construction. Switching selected nodes updates the two affected neighborhoods. A closed minimap skips SVG rendering.
+- Reuses the current directory’s sorted children when paging through its details. Relationship expansions read the source position once per batch and reuse the existing graph data.
+
+## [0.0.70] - 2026-12-01
+
+- Shows a dedicated setup guide in the Codegraph sidebar until the workspace index is recognized. It offers folder selection, CLI installation, initialization or status checks according to the workspace state.
+- Setup commands open in a project terminal ready for Enter. **Check index again** returns to the explorer after setup succeeds.
+
+## [0.0.69] - 2026-12-01
+
+- Moves sidebar search options and the CLI command preview into one disclosure. Workspace actions sit beside the index status, and selection actions sit beside the result count.
+- Keeps keyboard focus on the selected checkbox when selecting results. Open a source location with the adjacent result button.
+- Loads the dashboard file list on the first visit to Indexed Files. Page changes reuse that list and send up to 50 file records to the webview. Leaving the tab releases the list and cancels pending file requests.
+
+## [0.0.68] - 2026-10-31
+
+### Added
+
+- Replaces the two-step shortcut search with a live Quick Pick: type to search, switch symbol/file/text modes, inspect a bounded code snippet, and open a result from the same window. Prefix `#` searches text; `/` searches file names.
+- Adds current-file/current-folder/whole-index scopes and comma-separated include/exclude glob patterns to dashboard and sidebar searches.
+- Adds match highlighting, optional file grouping, source previews in the search inspector, and actionable no-result recovery controls.
+
+### Fixed
+
+- Separates host generations from client request IDs so dashboard search/file/relationship results still work after the webview is hidden and recreated.
+- Cancels obsolete CLI searches and text scans when replaced, stopped, hidden, or disposed, including owned Windows command trees. Cancellable work does not share promises across views.
+- Keeps only search inputs and selection keys in dashboard restoration state (16 KB maximum), migrating away from persisted result payloads and relationship summaries.
+- Checks file size before content reads, caps each text-search read at 1.5 MB, scans lines without retaining a second full line array, and bounds returned snippets.
+- Ranks exact symbol names before prefix matches, preferring nearby code within the same relevance tier. Symbol/relationship scope filters apply to at most 200 CLI candidates; the UI makes that bound explicit.
+
+## [0.0.67] - 2026-10-31
+
+### Added
+
+- Adds a task-based graph start screen for the current code, symbol search, and folder browsing without loading graph data until a task is selected.
+- Restores search settings, selection, viewport, results-list state, and bounded relationship expansion descriptors after a graph tab is hidden. Graph payloads remain disposable; saved UI state is limited to 32 KB.
+- Adds Back/Forward exploration history, collapse-last-expansion, a filterable keyboard-accessible results list, and bounded source previews beside selected nodes.
+
+### Changed
+
+- Distinguishes dashed membership/search grouping lines from directed call and impact relationships, with explicit relation labels on selection.
+- Separates visual layout distance from actual 1–2 step impact traversal depth.
+- Replaces unbounded Show All with batches of 20, limits base queries to 200 items and rendered graphs to 400 nodes, and bounds expansion history.
+- Pauses physics by default, preserves existing positions during graph updates, and reduces cluster background emphasis.
+
+### Fixed
+
+- Prevents same-name symbols in different files from merging and reuses the same symbol across search and relationship expansions, including responses without a column location.
+- Ignores late preview and expansion results after a graph panel is hidden or disposed.
+
+## [0.0.66] - 2026-10-31
+
+### Changed
+
+- Activates Codegraph only when a command or view is used instead of whenever a workspace contains `.codegraph`.
+- Loads dashboard, graph, sidebar, and bundled-skill modules on demand and releases hidden webview contexts.
+- Pauses hidden Codegraph views, discards their result data and caches, and stops graph index watchers until the view is shown again.
+- Bounds short-lived CLI and graph caches, removes expired entries, and serves the graph renderer directly as a webview resource instead of duplicating it in the Extension Host heap.
+- Reduces the measured hidden-view residual to roughly 1 MiB per VS Code window and avoids measurable Codegraph overhead in windows where the extension is never used.
+
 ## [0.0.65] - 2026-07-11
 
 ### Changed

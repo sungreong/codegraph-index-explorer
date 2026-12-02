@@ -38,6 +38,8 @@ function createElement(id, value = "") {
     listeners: {},
     clientWidth: 1600,
     clientHeight: 1000,
+    focus() { this.focused = true; },
+    appendChild(child) { this.options.push(child); },
     classList: {
       values: new Set(),
       add(...names) {
@@ -74,11 +76,13 @@ function createElement(id, value = "") {
 
 function createSelect(id, value, options) {
   const element = createElement(id, value);
+  element.tagName = 'SELECT';
   element.options = options.map((item) => ({ value: String(item) }));
   return element;
 }
 
-function createRuntime(positionForNode) {
+function createRuntime(positionForNode, savedState, preloadRenderer = true) {
+  let persisted = savedState;
   const posted = [];
   const networks = [];
   const messageHandlers = [];
@@ -94,6 +98,7 @@ function createRuntime(positionForNode) {
     labelMode: "focus",
     filePattern: "",
     limit: "80",
+    relationDepth: "1",
   };
   const selectOptions = {
     source: ["files", "search"],
@@ -104,6 +109,7 @@ function createRuntime(positionForNode) {
     spacingMode: ["0.82", "1", "1.25"],
     labelMode: ["focus", "all", "minimal"],
     limit: ["20", "40", "80", "120", "200"],
+    relationDepth: ["1", "2"],
   };
 
   const ids = [
@@ -184,11 +190,14 @@ function createRuntime(positionForNode) {
   class FakeDataSet {
     constructor(items) {
       this.items = items;
+      this.updatedIds = [];
     }
 
     update(items) {
       const existing = new Map(this.items.map((item) => [item.id, item]));
-      this.items = items.map((item) => existing.has(item.id) ? { ...existing.get(item.id), ...item } : item);
+      this.updatedIds = items.map(item => item.id);
+      for (const item of items) { existing.set(item.id, { ...existing.get(item.id), ...item }); }
+      this.items = [...existing.values()];
     }
   }
 
@@ -238,11 +247,11 @@ function createRuntime(positionForNode) {
       return { x: 0, y: 0 };
     }
 
-    getPositions() {
+    getPositions(ids) {
       return Object.fromEntries(this.data.nodes.items.map((node, index) => [
         node.id,
         positionForNode ? positionForNode(node, index) : { x: index * 10, y: index * 5 },
-      ]));
+      ]).filter(([id]) => !ids || ids.includes(id)));
     }
 
     canvasToDOM(point) {
@@ -261,8 +270,11 @@ function createRuntime(positionForNode) {
     Boolean,
     RegExp,
     JSON,
+    TextEncoder,
     navigator: { clipboard: { writeText: async () => undefined } },
     acquireVsCodeApi: () => ({
+      getState: () => persisted,
+      setState: (value) => { persisted = JSON.parse(JSON.stringify(value)); },
       postMessage(message) {
         posted.push(message);
       },
@@ -290,16 +302,20 @@ function createRuntime(positionForNode) {
       }
     },
   };
+  const renderer = context.vis;
+  const scripts = [];
+  if (!preloadRenderer) { delete context.vis; }
   context.document = {
+    currentScript: { nonce: 'fixture', dataset: { rendererUri: 'local-renderer.js' } },
+    head: { appendChild(script) { scripts.push(script); } },
     body: createElement("body"),
     addEventListener() {},
     getElementById(id) {
-      const element = elements.get(id);
-      assert.ok(element, `missing fake DOM element ${id}`);
-      return element;
+      if (!elements.has(id)) { elements.set(id, createElement(id)); }
+      return elements.get(id);
     },
     createElement() {
-      return createElement("created");
+      return { ...createElement("created"), remove() {} };
     },
   };
 
@@ -310,6 +326,12 @@ function createRuntime(positionForNode) {
     networks,
     posted,
     context,
+    scripts,
+    finishRenderer(ok) {
+      if (ok) { context.vis = renderer; }
+      scripts.at(-1)[ok ? 'onload' : 'onerror']();
+    },
+    get savedState() { return persisted; },
     send(message) {
       messageHandlers.forEach((handler) => handler({ data: message }));
     },
@@ -406,6 +428,177 @@ searchRuntime.elements.get("refreshGraphActivity").listeners.click();
 assert.equal(searchRuntime.posted.at(-1).type, "search");
 assert.equal(searchRuntime.posted.at(-1).force, true);
 
+// The start screen must remain idle, and restoration must retain only small descriptors.
+const welcome = createRuntime();
+welcome.send({ type: 'state' });
+welcome.send({ type: 'state', workspacePath: 'C:/workspace', currentFile: { path: 'src/a.ts', symbol: 'load' } });
+assert.equal(welcome.elements.get('graphWelcome').hidden, false);
+assert.equal(welcome.posted.filter((item) => ['search', 'loadFiles'].includes(item.type)).length, 0);
+welcome.elements.get('startCurrentFile').listeners.click();
+assert.equal(welcome.posted.at(-1).type, 'search');
+assert.equal(welcome.posted.at(-1).query, 'load');
+assert.equal(welcome.posted.at(-1).mode, 'callers');
+assert.equal(welcome.posted.at(-1).depth, 1);
+
+const sample = [
+  { name: 'load', file: 'src/a.ts', line: 5, column: 1 },
+  { name: 'load', file: 'src/b.ts', line: 5, column: 1 },
+];
+const identity = createRuntime();
+identity.send({ type: 'state', workspacePath: 'C:/workspace' });
+identity.elements.get('source').value = 'search';
+identity.elements.get('query').value = 'load';
+identity.send({ type: 'graphResults', requestId: 1, results: sample });
+const symbols = vm.runInNewContext('state.graph.nodes.filter(n => n.type === "symbol")', identity.context);
+assert.equal(symbols.length, 2, 'same-name symbols at the same line in different files must remain distinct');
+const first = symbols[0];
+identity.context.selectNode(first);
+assert.match(identity.elements.get('details').innerHTML, /sourcePreview/);
+assert.match(identity.elements.get('details').innerHTML, /src\/a.ts:5/);
+identity.context.expandFromNode(first, 'callees');
+const stepRequest = identity.posted.at(-1);
+identity.send({ ...stepRequest, results: [{ name:'load', file:'src/b.ts', line:5 }], type: 'expandedNode' });
+assert.equal(vm.runInNewContext('state.graph.nodes.filter(n => n.type === "symbol").length', identity.context), 2,
+  'expanding another relation must reuse an existing symbol');
+assert.equal(identity.elements.get('collapseExpansion').disabled, false);
+assert.ok(identity.savedState.view.expansions.length === 1);
+assert.ok(JSON.stringify(identity.savedState).length < 32000);
+assert.equal(identity.savedState.view.files, undefined);
+assert.equal(identity.savedState.view.results, undefined);
+identity.elements.get('mode').value = 'callers';
+const baseMeaning = vm.runInNewContext('graphMeaningText(state.graph, nodeTypeCounts(state.graph))', identity.context);
+assert.match(baseMeaning, /^2 caller symbols/, 'callee expansion must not increase the base caller count');
+identity.elements.get('mode').value = 'symbols';
+
+const saved = JSON.parse(JSON.stringify(identity.savedState));
+const restored = createRuntime(undefined, saved);
+restored.send({ type: 'state', workspacePath: 'C:/workspace' });
+assert.equal(restored.posted.at(-1).type, 'search');
+assert.equal(restored.posted.at(-1).query, 'load');
+restored.send({ type: 'graphResults', requestId: 1, results: sample });
+const replay = restored.posted.findLast((item) => item.type === 'expandNode');
+assert.ok(replay, 'restoration should replay bounded expansion descriptors after the base graph arrives');
+restored.send({ ...replay, type: 'expandedNode', results: [sample[1]] });
+assert.equal(vm.runInNewContext('state.selectedId', restored.context), first.id);
+assert.equal(restored.elements.get('graphBack').disabled, false);
+restored.elements.get('collapseExpansion').listeners.click();
+restored.send({ type: 'graphResults', requestId: 2, results: sample });
+assert.equal(restored.savedState.view.expansions.length, 0, 'collapse must remove the expansion descriptor');
+restored.elements.get('graphBack').listeners.click();
+restored.send({ type: 'graphResults', requestId: 3, results: sample });
+const undoReplay = restored.posted.findLast((item) => item.type === 'expandNode');
+restored.send({ ...undoReplay, type: 'expandedNode', results: [sample[1]] });
+assert.equal(restored.savedState.view.expansions.length, 1, 'Back must restore a collapsed expansion');
+assert.equal(restored.elements.get('graphForward').disabled, false);
+restored.elements.get('graphForward').listeners.click();
+restored.send({ type: 'graphResults', requestId: 4, results: sample });
+assert.equal(restored.savedState.view.expansions.length, 0, 'Forward must redo collapse');
+
+const differentWorkspace = createRuntime(undefined, saved);
+differentWorkspace.send({ type: 'state', workspacePath: 'C:/other-workspace' });
+assert.equal(differentWorkspace.elements.get('graphWelcome').hidden, false, 'never restore another workspace');
+assert.equal(differentWorkspace.posted.length, 1);
+
+const paged = createRuntime();
+paged.send({ type: 'state', workspacePath: 'C:/workspace' });
+paged.elements.get('startFolders').listeners.click();
+paged.send({ type: 'filesResults', files: Array.from({length: 500}, (_, i) => ({path: 'src/f' + i + '.ts'})) });
+assert.match(paged.elements.get('nodeListCount').textContent, /page 1/);
+const moreNode = vm.runInNewContext('state.graph.nodes.find(n => n.type === "more")', paged.context);
+paged.context.expandGraphLimit(moreNode);
+assert.equal(paged.elements.get('limit').value, '100', 'more should add 20 items');
+for (let i = 0; i < 15; i++) { paged.context.expandGraphLimit(moreNode); }
+assert.equal(Number(paged.elements.get('limit').value), 200, 'more must respect the 200-item budget');
+assert.ok(vm.runInNewContext('state.graph.nodes.length', paged.context) <= 400);
+assert.equal(paged.networks.at(-1).options.physics.enabled, false, 'physics must be paused by default');
+const networksBeforeLayout = paged.networks.length;
+paged.elements.get('layout').value = 'layered';
+paged.elements.get('layout').listeners.change();
+assert.equal(paged.networks.length, networksBeforeLayout, 'changing layout must retain the existing network');
+// Intermediate 20-item limits must survive a fresh webview, not fall back to standard select options.
+paged.elements.get('limit').value = '100';
+paged.context.persistView();
+const restoredLimit = createRuntime(undefined, paged.savedState);
+restoredLimit.send({type:'state', workspacePath:'C:/workspace'});
+assert.equal(restoredLimit.elements.get('limit').value, '100');
+const previewRequests = identity.posted.filter(item => item.type === 'previewSource');
+const latestPreview = previewRequests.at(-1);
+identity.send({ ...latestPreview, type:'sourcePreview', text:'current snippet' });
+assert.equal(identity.elements.get('sourcePreview').textContent, 'current snippet');
+identity.send({ ...latestPreview, type:'sourcePreview', requestId:latestPreview.requestId - 1, text:'stale snippet' });
+assert.equal(identity.elements.get('sourcePreview').textContent, 'current snippet');
+identity.elements.get('graphHome').listeners.click();
+identity.send({type:'graphResults',requestId:999,results:sample});
+assert.equal(vm.runInNewContext('state.graph.nodes.length', identity.context),0, 'late results must not replace the start screen');
+assert.equal(vm.runInNewContext('state.nodeData', identity.context),null, 'returning to Start must release rendered payloads');
+const oversized = createRuntime();
+oversized.send({type:'state',workspacePath:'C:/workspace'});
+oversized.elements.get('startFolders').listeners.click();
+oversized.elements.get('limit').value = '200';
+oversized.send({type:'filesResults', files:Array.from({length:200},(_,i)=>({path:'dir'+i+'/nested/file.ts'}))});
+assert.ok(vm.runInNewContext('state.graph.nodes.length',oversized.context)<=400);
+assert.ok(vm.runInNewContext('state.graph.omitted',oversized.context)>0,'node budget must report omitted items accurately');
+
+const navigation = createRuntime();
+navigation.send({ type: 'state', workspacePath: '/workspace' });
+const files = Array.from({ length: 300 }, (_, i) => ({ path: 'src/file' + i + '.ts' }));
+navigation.send({ type: 'filesResults', files });
+const graphNetwork = navigation.networks[0];
+const clickNode = id => graphNetwork.handlers.selectNode({ nodes: [id] });
+clickNode('file:src/file0.ts');
+graphNetwork.handlers.deselectNode({ nodes: ['file:src/file1.ts'] });
+clickNode('file:src/file1.ts');
+assert.ok(graphNetwork.data.nodes.updatedIds.length <= 3, 'switching leaves should update only both neighborhoods');
+assert.equal(graphNetwork.data.nodes.items.find(n => n.id === 'file:src/file0.ts').opacity, 0.48);
+assert.equal(graphNetwork.data.nodes.items.find(n => n.id === 'file:src/file1.ts').opacity, 1);
+const snapshot = () => JSON.stringify([graphNetwork.data.nodes.items, graphNetwork.data.edges.items]);
+const incremental = snapshot();
+navigation.context.updateFocusStyles();
+assert.equal(snapshot(), incremental, 'incremental styling must match a complete refresh');
+navigation.elements.get('labelMode').value = 'all';
+navigation.elements.get('labelMode').listeners.change({type:'change'});
+assert.equal(graphNetwork.data.nodes.items.find(n => n.id === 'file:src/file0.ts').label, 'file0.ts');
+assert.equal(navigation.elements.get('miniMap').innerHTML, '', 'closed minimaps should allocate no SVG');
+navigation.context.setMiniMapOpen(true);
+assert.match(navigation.elements.get('miniMap').innerHTML, /<circle/);
+navigation.context.setMiniMapOpen(false);
+assert.equal(navigation.elements.get('miniMap').innerHTML, '');
+graphNetwork.handlers.deselectNode({ nodes: [] });
+assert.equal(graphNetwork.data.nodes.items.find(n => n.id === 'file:src/file0.ts').opacity, 1);
+clickNode('file:src/file2.ts');
+navigation.elements.get('toggleFocus').listeners.click();
+assert.equal(graphNetwork.data.nodes.items.find(n => n.id === 'file:src/file0.ts').hidden, true);
+graphNetwork.handlers.deselectNode({ nodes: [] });
+assert.equal(graphNetwork.data.nodes.items.find(n => n.id === 'file:src/file0.ts').hidden, false);
+clickNode('dir:src');
+const listing = vm.runInNewContext('state.graph.directoryListing', navigation.context);
+navigation.elements.get('nextNeighbors').listeners.click();
+assert.equal(vm.runInNewContext('state.graph.directoryListing', navigation.context), listing);
+assert.match(navigation.elements.get('details').innerHTML, /7-12 \/ 300/);
+navigation.send({type:'filesResults',files:[{path:'src/new.ts'}]});
+navigation.networks.at(-1).handlers.selectNode({ nodes: ['dir:src'] });
+assert.match(navigation.elements.get('details').innerHTML, /new\.ts/);
+assert.doesNotMatch(navigation.elements.get('details').innerHTML, /file0\.ts/);
+
+const expansion = createRuntime();
+expansion.send({type:'state', workspacePath:'/workspace'});
+expansion.elements.get('source').value = 'search';
+expansion.elements.get('query').value = 'load';
+expansion.send({type:'graphResults', results:sample});
+const source = vm.runInNewContext('state.graph.nodes.find(n => n.type === "symbol")', expansion.context);
+const expNetwork = expansion.networks[0];
+const getPositions = expNetwork.getPositions.bind(expNetwork);
+const anchors = [];
+expNetwork.getPositions = ids => {
+  if (ids) { anchors.push(...ids); }
+  return getPositions(ids);
+};
+const extra = Array.from({length:12}, (_, i) => ({name:'child'+i, file:'src/child'+i+'.ts', line:1}));
+expansion.send({type:'expandedNode', sourceId:source.id, query:source.label, mode:'callees', results:extra});
+assert.deepEqual(anchors, [source.id], 'all new nodes in one expansion share one sampled anchor');
+assert.equal(expansion.context.findNode('file:src/child11.ts').label, 'child11.ts');
+assert.equal(expNetwork.data.nodes.items.length, vm.runInNewContext('state.graph.nodes.length', expansion.context));
+assert.match(oversized.elements.get('graphStatus').textContent,/400/);
 const realWorkspace = process.env.CODEGRAPH_RUNTIME_WORKSPACE;
 if (realWorkspace) {
   const files = JSON.parse(runCodegraph([
@@ -469,4 +662,34 @@ if (realWorkspace) {
   console.log(`real Codegraph runtime graph passed: ${files.length} files, ${queryResults.length} query_router results`);
 }
 
-console.log("graphRuntime tests passed");
+async function testRendererLifecycle() {
+  const deferred = createRuntime(undefined, undefined, false);
+  deferred.send({type:'state', workspacePath:'/repo'});
+  assert.equal(deferred.scripts.length, 0);
+  deferred.elements.get('startFolders').listeners.click();
+  deferred.send({type:'filesResults', files:[{path:'src/a.ts'}]});
+  assert.equal(deferred.scripts.length, 1, 'request and response must share the renderer load');
+  assert.equal(deferred.scripts[0].nonce, 'fixture');
+  assert.equal(deferred.scripts[0].src, 'local-renderer.js');
+  deferred.elements.get('graphHome').listeners.click();
+  deferred.finishRenderer(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(deferred.networks.length, 0, 'late renderer must not replace the start screen');
+
+  const retry = createRuntime(undefined, undefined, false);
+  retry.send({type:'state', workspacePath:'/repo'});
+  retry.elements.get('startFolders').listeners.click();
+  retry.send({type:'filesResults', files:[{path:'src/a.ts'}]});
+  retry.finishRenderer(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(retry.elements.get('graphStats').textContent, /renderer failed to load/i);
+  retry.context.requestGraphData();
+  retry.send({type:'filesResults', files:[{path:'src/a.ts'}]});
+  retry.finishRenderer(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(retry.networks.length, 1);
+}
+testRendererLifecycle().then(() => console.log("graphRuntime tests passed")).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

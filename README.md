@@ -25,18 +25,19 @@ want to use that context without leaving VS Code.
 - Stay lightweight: this extension reads your existing Codegraph index instead
   of replacing your parser, indexer, MCP server, or agent workflow.
 
-## What's New in 0.0.62
+## What's New in 0.0.71
 
-- Search now supports **Symbols**, **Text in files**, **File names**,
-  **Callers**, **Callees**, and **Impact** in the dashboard, side view, and
-  Graph Explorer.
-- The dashboard and side view now include clearer empty states with fast actions
-  for sample search, indexed files, and file graph browsing.
-- Graph Explorer controls now use consistent icon buttons and add a quick
-  **Copy location** action for selected nodes.
-- The update-history command was removed from the command palette and side view
-  so the extension stays focused on search, graph, refresh, and bundled skill
-  workflows.
+- Graph Explorer loads its renderer when you start exploring. Switching nodes, paging through a folder’s contents, and expanding relationships reuse the current graph. [Performance measurements](docs/memory-optimization.md#graph-explorer-in-0071)
+
+## Workspace setup
+
+- Open **Codegraph** in the Activity Bar to check the workspace index. If setup is needed, the sidebar offers the relevant steps. Choose a command, press Enter in the project terminal, then select **Check index again** to start searching.
+
+## Sidebar and file browsing
+
+- The sidebar keeps search and results together. Expand **Search options** to change the mode, scope, filters or result limit, or copy the last CLI command.
+- Check a result to include it in a copy, or activate its name to open the source. Selection and copy actions appear beside the result count.
+- The dashboard reads the file list when you open **Indexed Files**. It sends one page at a time and releases the list when you leave the tab.
 
 ## Install
 
@@ -63,8 +64,8 @@ developers who use Codegraph.
 
 ## Initial Setup
 
-Codegraph Explorer activates when the opened workspace contains a `.codegraph`
-directory.
+Codegraph Explorer activates when you use a Codegraph command or open its view,
+then checks the workspace for a `.codegraph` directory.
 
 Requirements:
 
@@ -243,7 +244,19 @@ Graph Explorer opens in a separate panel and renders Codegraph relationships
 with pan, zoom, node dragging, focus mode, minimap, hover previews, and detail
 actions.
 
+Start with **current code**, **function/class search**, or **project folders**. No graph data is loaded on the start screen. Current code uses the word at the cursor to find callers, falling back to a file-path view when no word is selected.
+
+Use **Results** to find and select nodes by name or path with the keyboard, then inspect a short source preview and choose **Open**. Dashed lines show membership or search grouping; arrows show calls or possible impact. **Layout distance** changes the arrangement, while **Relationship depth** controls 1–2 step impact queries.
+
+Use **Back**, **Forward**, and **View → Collapse last expansion** to retrace exploration. Hidden tabs release graph payloads and restore only small UI descriptors, then fetch current data when shown again. **Next 20 items** expands within the 200-item/400-node budget; source previews are limited to eight lines from files up to 256 KiB.
+
 ## Commands
+
+`Ctrl+Alt+G` (`Cmd+Alt+G` on macOS) opens a single live search picker. Type a symbol name, use `/filename` for files or `#text` for indexed text, and use the mode buttons to switch. Arrow keys select a result and show a short source preview; Enter opens its location and Escape cancels the search.
+
+Dashboard and sidebar searches support whole-index, current-folder, and current-file scopes. Open a source file first for the latter two. Optional includes/excludes accept comma-separated `*`, `**`, and `?` patterns, such as `src/**/*.ts` and `*.test.ts, **/generated/**`. Use **Group by file**, match highlighting, and the source inspector to compare results. **Stop** cancels the current operation.
+
+Symbol and relationship searches rank up to 200 CLI candidates before applying scope filters, so refine the name when a narrow scope returns no results. Text search reads only indexed files up to 1.5 MB. Search restoration saves inputs and selection keys, never result payloads or source text. On Windows, shell punctuation in queries is rejected for command-script wrappers; text mode can search punctuation directly in indexed file contents.
 
 | Command | Purpose |
 | --- | --- |
@@ -263,7 +276,7 @@ actions.
 | --- | --- | --- |
 | `codegraph.searchLimit` | `20` | Maximum number of search results to show. |
 | `codegraph.cliPath` | `codegraph` | Command or path used to run the Codegraph CLI. |
-| `codegraph.preloadOnActivation` | `true` | Preload status and indexed files after activation. |
+| `codegraph.preloadOnActivation` | `false` | Deprecated compatibility setting. Codegraph now loads workspace data only when a command or view is used. |
 
 ## Index Freshness
 
@@ -291,7 +304,8 @@ Many CodeGraph-style extensions include their own parser, indexer, language
 server, MCP server, memory layer, or AI summary workflow. This extension is
 deliberately narrower:
 
-- It activates only when a workspace already contains `.codegraph`.
+- It activates only when a Codegraph command or view is used, then checks the workspace for `.codegraph`.
+- Hidden Codegraph views release result data, caches, webview state, and graph watchers, then reload when shown again.
 - It calls the local `codegraph` CLI and renders the returned JSON.
 - It focuses on fast navigation, indexed file discovery, callers, callees,
   impact, and graph browsing inside VS Code.
@@ -324,9 +338,11 @@ npm run package
 Open this folder in VS Code and press `F5` to launch an Extension Development
 Host.
 
+See [the memory optimization report](docs/memory-optimization.md) for the multi-window benchmark, operating model, and reference implementations used by the extension.
+
 ## Packaging
 
-Create a local VSIX:
+Create a local VSIX for development or installation testing:
 
 ```sh
 npm run package
@@ -335,13 +351,29 @@ npm run package
 Install the generated `.vsix` from VS Code with
 `Extensions: Install from VSIX`.
 
-Before publishing publicly:
+Public releases use a source-first flow:
+
+1. Update `package.json`, `package-lock.json`, and `CHANGELOG.md` in a release
+   pull request, then run `npm run package`.
+2. Merge the verified release source into `main` and create the matching
+   annotated `v<version>` tag.
+3. Let the tag workflow build the VSIX and create the GitHub Release with a
+   SHA-256 checksum.
+4. Upload that exact GitHub Release VSIX to the Visual Studio Marketplace.
+5. Verify the published Marketplace version.
+
+Do not rebuild the Marketplace package from another commit. Before creating the
+release pull request:
 
 - Confirm the `publisher` value in `package.json` matches the Marketplace
   publisher account.
 - Confirm repository, homepage, and issue tracker metadata point at the public
   GitHub repository.
-- Run `npm test`.
+- Run `npm run package`.
+- Confirm `package.json`, `package-lock.json`, and the first `CHANGELOG.md`
+  version agree.
+- Confirm generated `.vsix` files, local `.codegraph` indexes, test artifacts,
+  `out`, and `node_modules` are not committed.
 - Confirm generated `.vsix` files, local `.codegraph` indexes, test artifacts,
   and `node_modules` are not committed.
 

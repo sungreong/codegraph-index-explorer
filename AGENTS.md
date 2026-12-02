@@ -55,19 +55,27 @@ large workflows.
 
 - Marketplace publisher is `datanewbie-labs`; the Marketplace extension ID is
   `datanewbie-labs.codegraph-index-explorer`.
-- Before every Marketplace release, update `version` in both `package.json` and
-  `package-lock.json`, and add a matching entry to `CHANGELOG.md`.
+- Use a source-first release flow. Before publishing anywhere, merge the release
+  source, tests, manifest, README, and changelog into `main` through a pull
+  request.
+- In the release pull request, update `version` in both `package.json` and
+  `package-lock.json`, add a matching entry to `CHANGELOG.md`, and run
+  `npm run package`.
+- After the release pull request is merged, create the matching annotated
+  `v<version>` tag from the verified `main` commit. The release workflow builds
+  that tag, creates the GitHub Release, and attaches one VSIX plus its SHA-256
+  checksum.
+- Upload that exact GitHub Release VSIX to the Visual Studio Marketplace. Do not
+  rebuild the Marketplace package locally or from another commit.
+- Verify the Marketplace version after upload before considering the release
+  complete.
 - Never republish the same Marketplace version. If a packaged VSIX has already
   been uploaded, publish the next fix as a new patch version.
-- Run `npm test` before packaging, then create the release VSIX with
-  `npm run package`.
 - Treat generated `.vsix` files as build artifacts. Do not commit them to the
-  repository; upload them to the Visual Studio Marketplace manually or attach
-  them to a GitHub Release only when explicitly requested.
+  repository. The tagged release workflow owns the public release artifact.
 - For local install tests before a release, keep the package clearly separate
   from the final Marketplace upload, either by using the next unreleased patch
   version or a clearly named throwaway VSIX. Do not ask users to install a VSIX
   whose version is already published unless it is the exact Marketplace build.
-- After publishing, update GitHub only with source, manifest, README, changelog,
-  and test changes. Keep `node_modules`, `out`, `.codegraph`, `artifacts`, and
-  generated VSIX files out of git.
+- Keep `node_modules`, `out`, `.codegraph`, `artifacts`, and generated VSIX files
+  out of git.

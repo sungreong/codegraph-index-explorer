@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
 import * as path from "node:path";
-import { promisify } from "node:util";
+import { open, realpath } from "node:fs/promises";
+import { setImmediate as yieldSearch } from "node:timers/promises";
 import * as vscode from "vscode";
+import { BoundedTtlCache } from "./boundedCache";
 import { getCodegraphCommandCandidates, getCodegraphInvocation } from "./codegraphCommand";
 import { parseCodegraphJsonOutput } from "./codegraphJson";
 import { resolveCodegraphPath } from "./codegraphPath";
@@ -14,24 +15,20 @@ import {
   normalizeSearchResults,
 } from "./codegraphResults";
 import { findCodegraphWorkspaceInfo } from "./codegraphWorkspace";
+import { SearchOptions, checkSearchCancelled, matchesSearchScope, rankSearchResults } from "./searchOptions";
+import { runCodegraphProcess } from "./codegraphProcess";
 
-const execFileAsync = promisify(execFile);
 const STATUS_CACHE_TTL_MS = 5_000;
 const FILES_CACHE_TTL_MS = 5_000;
 const SEARCH_CACHE_TTL_MS = 2_000;
 const RELATED_CACHE_TTL_MS = 2_000;
 
-interface CacheEntry<T> {
-  expiresAt: number;
-  promise: Promise<T>;
-}
-
-const statusCache = new Map<string, CacheEntry<unknown>>();
-const filesCache = new Map<string, CacheEntry<CodegraphFileResult[]>>();
-const searchCache = new Map<string, CacheEntry<CodegraphSearchResult[]>>();
-const fileSearchCache = new Map<string, CacheEntry<CodegraphSearchResult[]>>();
-const textSearchCache = new Map<string, CacheEntry<CodegraphSearchResult[]>>();
-const relatedCache = new Map<string, CacheEntry<CodegraphRelatedResult[]>>();
+const statusCache = new BoundedTtlCache<unknown>(4);
+const filesCache = new BoundedTtlCache<CodegraphFileResult[]>(8);
+const searchCache = new BoundedTtlCache<CodegraphSearchResult[]>(20);
+const fileSearchCache = new BoundedTtlCache<CodegraphSearchResult[]>(20);
+const textSearchCache = new BoundedTtlCache<CodegraphSearchResult[]>(12);
+const relatedCache = new BoundedTtlCache<CodegraphRelatedResult[]>(20);
 const successfulCommandByConfigured = new Map<string, string>();
 
 export type { CodegraphFileResult, CodegraphRelatedResult, CodegraphSearchResult };
@@ -65,17 +62,19 @@ export async function queryCodegraph(
   search: string,
   limit: number,
   kind?: string,
+  signal?: AbortSignal,
 ): Promise<CodegraphSearchResult[]> {
   const key = cacheKey(workspacePath, "query", search, limit, kind ?? "");
-  return getCached(searchCache, key, SEARCH_CACHE_TTL_MS, async () => {
+  const load = async () => {
     const args = ["query", "--json", "--path", workspacePath, "--limit", String(limit)];
     if (kind) {
       args.push("--kind", kind);
     }
     args.push(search);
-    const output = await runCodegraph(args, workspacePath);
+    const output = await runCodegraph(args, workspacePath, signal);
     return normalizeSearchResults(parseCodegraphJsonOutput(output));
-  });
+  };
+  return signal ? load() : searchCache.getOrCreate(key, SEARCH_CACHE_TTL_MS, load);
 }
 
 export async function searchCodegraphIndex(
@@ -85,40 +84,43 @@ export async function searchCodegraphIndex(
   limit: number,
   kind?: string,
   depth = 2,
+  options: SearchOptions = {},
 ): Promise<CodegraphSearchResult[]> {
+  checkSearchCancelled(options.signal);
+  if (search.length > 512) { throw new Error("Keep the search query under 512 characters."); }
+  if (options.scope && options.scope !== "workspace" && !options.activeFile) {
+    throw new Error("Open a source file inside this workspace to search the current file or folder.");
+  }
+  const requestedLimit = Math.max(1, Math.min(200, Math.floor(limit) || 20));
+  const candidateLimit = 200;
+  let results: CodegraphSearchResult[];
   if (mode === "symbols") {
-    return queryCodegraph(workspacePath, search, limit, kind);
+    results = await queryCodegraph(workspacePath, search, candidateLimit, kind, options.signal);
+  } else if (mode === "callers") {
+    results = await getRelated(workspacePath, "callers", search, candidateLimit, ["callers", "items", "results"], options.signal);
+  } else if (mode === "callees") {
+    results = await getRelated(workspacePath, "callees", search, candidateLimit, ["callees", "items", "results"], options.signal);
+  } else if (mode === "impact") {
+    results = (await getCodegraphImpact(workspacePath, search, Math.min(5, depth), options.signal)).slice(0, candidateLimit);
+  } else if (mode === "files") {
+    return searchCodegraphFiles(workspacePath, search, requestedLimit, options);
+  } else {
+    return searchIndexedText(workspacePath, search, requestedLimit, options);
   }
-
-  if (mode === "callers") {
-    return getCodegraphCallers(workspacePath, search, limit);
-  }
-
-  if (mode === "callees") {
-    return getCodegraphCallees(workspacePath, search, limit);
-  }
-
-  if (mode === "impact") {
-    return getCodegraphImpact(workspacePath, search, depth);
-  }
-
-  if (mode === "files") {
-    return searchCodegraphFiles(workspacePath, search, limit);
-  }
-
-  return searchIndexedText(workspacePath, search, limit);
+  checkSearchCancelled(options.signal);
+  return rankSearchResults(results.filter(item => matchesSearchScope(workspacePath, item.file, options)), search, options.activeFile, workspacePath).slice(0, requestedLimit);
 }
 
 export async function getCodegraphStatus(workspacePath: string): Promise<unknown> {
-  return getCached(statusCache, workspacePath, STATUS_CACHE_TTL_MS, async () => {
+  return statusCache.getOrCreate(workspacePath, STATUS_CACHE_TTL_MS, async () => {
     const output = await runCodegraph(["status", "--json", workspacePath], workspacePath);
     return parseCodegraphJsonOutput(output);
   });
 }
 
-export async function listCodegraphFiles(workspacePath: string, filter?: string, pattern?: string): Promise<CodegraphFileResult[]> {
+export async function listCodegraphFiles(workspacePath: string, filter?: string, pattern?: string, signal?: AbortSignal): Promise<CodegraphFileResult[]> {
   const key = cacheKey(workspacePath, "files", filter ?? "", pattern ?? "");
-  return getCached(filesCache, key, FILES_CACHE_TTL_MS, async () => {
+  const load = async () => {
     const args = ["files", "--json", "--path", workspacePath, "--format", "flat"];
     if (filter) {
       args.push("--filter", filter);
@@ -126,76 +128,96 @@ export async function listCodegraphFiles(workspacePath: string, filter?: string,
     if (pattern) {
       args.push("--pattern", pattern);
     }
-    const output = await runCodegraph(args, workspacePath);
+    const output = await runCodegraph(args, workspacePath, signal);
     return normalizeFileResults(parseCodegraphJsonOutput(output));
-  });
+  };
+  return signal ? load() : filesCache.getOrCreate(key, FILES_CACHE_TTL_MS, load);
 }
 
-export async function searchCodegraphFiles(workspacePath: string, search: string, limit: number): Promise<CodegraphSearchResult[]> {
-  const key = cacheKey(workspacePath, "file-search", search, limit);
-  return getCached(fileSearchCache, key, SEARCH_CACHE_TTL_MS, async () => {
+export async function searchCodegraphFiles(workspacePath: string, search: string, limit: number, options: SearchOptions = {}): Promise<CodegraphSearchResult[]> {
+  const key = cacheKey(workspacePath, "file-search", search, limit, options.scope ?? "", options.activeFile ?? "", options.include ?? "", options.exclude ?? "");
+  const load = async () => {
     const query = search.trim();
     const files = hasGlob(query)
-      ? await listCodegraphFiles(workspacePath, undefined, query)
-      : await listCodegraphFiles(workspacePath);
+      ? await listCodegraphFiles(workspacePath, undefined, query, options.signal)
+      : await listCodegraphFiles(workspacePath, undefined, undefined, options.signal);
+    checkSearchCancelled(options.signal);
     const terms = searchTerms(query);
-    return files
-      .filter((file) => hasGlob(query) || matchesFileQuery(file.path, terms))
+    const matches = files
+      .filter((file) => matchesSearchScope(workspacePath, file.path, options) && (hasGlob(query) || matchesFileQuery(file.path, terms)))
       .map((file) => ({ file, score: scoreFileMatch(file.path, terms) }))
       .sort((left, right) => right.score - left.score || left.file.path.localeCompare(right.file.path))
-      .slice(0, limit)
       .map(({ file }) => fileResultToSearchResult(file));
-  });
+    return rankSearchResults(matches, query, options.activeFile, workspacePath).slice(0, limit);
+  };
+  return options.signal ? load() : fileSearchCache.getOrCreate(key, SEARCH_CACHE_TTL_MS, load);
 }
 
-export async function searchIndexedText(workspacePath: string, search: string, limit: number): Promise<CodegraphSearchResult[]> {
-  const key = cacheKey(workspacePath, "text-search", search, limit);
-  return getCached(textSearchCache, key, SEARCH_CACHE_TTL_MS, async () => {
+export async function searchIndexedText(workspacePath: string, search: string, limit: number, options: SearchOptions = {}): Promise<CodegraphSearchResult[]> {
+  const key = cacheKey(workspacePath, "text-search", search, limit, options.scope ?? "", options.activeFile ?? "", options.include ?? "", options.exclude ?? "");
+  const load = async () => {
     const query = search.trim();
     const queryLower = query.toLowerCase();
     if (!queryLower) {
       return [];
     }
 
-    const files = await listCodegraphFiles(workspacePath);
-    const orderedFiles = [...files].sort((left, right) => {
-      const leftScore = scoreFileMatch(left.path, searchTerms(query));
-      const rightScore = scoreFileMatch(right.path, searchTerms(query));
+    const files = await listCodegraphFiles(workspacePath, undefined, undefined, options.signal);
+    const terms = searchTerms(query);
+    const orderedFiles = files.filter(file => matchesSearchScope(workspacePath, file.path, options)).sort((left, right) => {
+      const leftScore = scoreFileMatch(left.path, terms);
+      const rightScore = scoreFileMatch(right.path, terms);
       return rightScore - leftScore || left.path.localeCompare(right.path);
     });
     const results: CodegraphSearchResult[] = [];
 
     for (const file of orderedFiles) {
+      checkSearchCancelled(options.signal);
       if (results.length >= limit) {
         break;
       }
 
-      const text = await readIndexedTextFile(workspacePath, file.path);
+      const text = await readIndexedTextFile(workspacePath, file.path, options.signal);
       if (!text) {
         continue;
       }
 
-      const lines = text.split(/\r?\n/);
-      for (let index = 0; index < lines.length && results.length < limit; index += 1) {
-        const column = lines[index].toLowerCase().indexOf(queryLower);
+      let index = 0;
+      for (const line of indexedTextLines(text)) {
+        if (results.length >= limit) { break; }
+        if (index % 256 === 0) { await yieldSearch(); checkSearchCancelled(options.signal); }
+        index++;
+        const column = line.toLowerCase().indexOf(queryLower);
         if (column < 0) {
           continue;
         }
 
-        const preview = lines[index].trim();
+        const preview = line.trim();
         results.push({
-          name: preview ? trimLabel(preview, 80) : `${path.basename(file.path)}:${index + 1}`,
+          name: preview ? trimLabel(preview, 80) : `${path.basename(file.path)}:${index}`,
           kind: "text",
           file: file.path,
-          line: index + 1,
+          line: index,
           column: column + 1,
-          detail: preview,
+          detail: preview.slice(0, 400),
         });
       }
     }
 
     return results;
-  });
+  };
+  return options.signal ? load() : textSearchCache.getOrCreate(key, SEARCH_CACHE_TTL_MS, load);
+}
+
+function* indexedTextLines(text: string): Generator<string> {
+  let start = 0;
+  while (start <= text.length) {
+    const end = text.indexOf("\n", start);
+    const line = text.slice(start, end < 0 ? text.length : end);
+    yield line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (end < 0) { break; }
+    start = end + 1;
+  }
 }
 
 export async function getCodegraphCallers(workspacePath: string, symbol: string, limit: number): Promise<CodegraphRelatedResult[]> {
@@ -206,12 +228,13 @@ export async function getCodegraphCallees(workspacePath: string, symbol: string,
   return getRelated(workspacePath, "callees", symbol, limit, ["callees", "items", "results"]);
 }
 
-export async function getCodegraphImpact(workspacePath: string, symbol: string, depth: number): Promise<CodegraphRelatedResult[]> {
+export async function getCodegraphImpact(workspacePath: string, symbol: string, depth: number, signal?: AbortSignal): Promise<CodegraphRelatedResult[]> {
   const key = cacheKey(workspacePath, "impact", symbol, depth);
-  return getCached(relatedCache, key, RELATED_CACHE_TTL_MS, async () => {
-    const output = await runCodegraph(["impact", "--json", "--path", workspacePath, "--depth", String(depth), symbol], workspacePath);
+  const load = async () => {
+    const output = await runCodegraph(["impact", "--json", "--path", workspacePath, "--depth", String(depth), symbol], workspacePath, signal);
     return normalizeRelatedResults(parseCodegraphJsonOutput(output), ["affected", "items", "results"]);
-  });
+  };
+  return signal ? load() : relatedCache.getOrCreate(key, RELATED_CACHE_TTL_MS, load);
 }
 
 export function resolveResultUri(workspacePath: string, resultPath: string): vscode.Uri {
@@ -227,12 +250,7 @@ export function clearCodegraphCache(): void {
   relatedCache.clear();
 }
 
-export function preloadCodegraphWorkspace(workspacePath: string): void {
-  void getCodegraphStatus(workspacePath).catch(() => undefined);
-  void listCodegraphFiles(workspacePath).catch(() => undefined);
-}
-
-async function runCodegraph(args: string[], cwd: string): Promise<string> {
+async function runCodegraph(args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
   const configured = vscode.workspace.getConfiguration("codegraph").get<string>("cliPath") || "codegraph";
   const cachedCommand = successfulCommandByConfigured.get(configured);
   const candidates = [
@@ -242,19 +260,10 @@ async function runCodegraph(args: string[], cwd: string): Promise<string> {
 
   let lastError: unknown;
   for (const command of candidates) {
+    checkSearchCancelled(signal);
     try {
       const invocation = getCodegraphInvocation(command, args);
-      const { stdout } = await execFileAsync(invocation.command, invocation.args, {
-        cwd,
-        env: {
-          ...process.env,
-          FORCE_COLOR: "0",
-          NO_COLOR: "1",
-          TERM: "dumb",
-        },
-        maxBuffer: 10 * 1024 * 1024,
-        windowsHide: true,
-      });
+      const stdout = await runCodegraphProcess(invocation.command, invocation.args, cwd, signal);
       successfulCommandByConfigured.set(configured, command);
       return stdout;
     } catch (error) {
@@ -274,34 +283,14 @@ async function getRelated(
   symbol: string,
   limit: number,
   resultKeys: string[],
+  signal?: AbortSignal,
 ): Promise<CodegraphRelatedResult[]> {
   const key = cacheKey(workspacePath, mode, symbol, limit);
-  return getCached(relatedCache, key, RELATED_CACHE_TTL_MS, async () => {
-    const output = await runCodegraph([mode, "--json", "--path", workspacePath, "--limit", String(limit), symbol], workspacePath);
+  const load = async () => {
+    const output = await runCodegraph([mode, "--json", "--path", workspacePath, "--limit", String(limit), symbol], workspacePath, signal);
     return normalizeRelatedResults(parseCodegraphJsonOutput(output), resultKeys);
-  });
-}
-
-function getCached<T>(
-  cache: Map<string, CacheEntry<T>>,
-  key: string,
-  ttlMs: number,
-  load: () => Promise<T>,
-): Promise<T> {
-  const now = Date.now();
-  const existing = cache.get(key);
-  if (existing && existing.expiresAt > now) {
-    return existing.promise;
-  }
-
-  const promise = load().catch((error) => {
-    if (cache.get(key)?.promise === promise) {
-      cache.delete(key);
-    }
-    throw error;
-  });
-  cache.set(key, { expiresAt: now + ttlMs, promise });
-  return promise;
+  };
+  return signal ? load() : relatedCache.getOrCreate(key, RELATED_CACHE_TTL_MS, load);
 }
 
 function cacheKey(...parts: Array<string | number>): string {
@@ -320,18 +309,26 @@ function fileResultToSearchResult(file: CodegraphFileResult): CodegraphSearchRes
   };
 }
 
-async function readIndexedTextFile(workspacePath: string, filePath: string): Promise<string | undefined> {
+async function readIndexedTextFile(workspacePath: string, filePath: string, signal?: AbortSignal): Promise<string | undefined> {
+  let handle;
   try {
-    const uri = resolveResultUri(workspacePath, filePath);
-    const bytes = await vscode.workspace.fs.readFile(uri);
-    if (bytes.byteLength > 1_500_000) {
-      return undefined;
-    }
-    const text = Buffer.from(bytes).toString("utf8");
+    checkSearchCancelled(signal);
+    const root = await realpath(workspacePath);
+    const target = await realpath(resolveResultUri(workspacePath, filePath).fsPath);
+    if (!matchesSearchScope(root, path.relative(root, target))) { return undefined; }
+    handle = await open(target, "r");
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > 1_500_000) { return undefined; }
+    checkSearchCancelled(signal);
+    const bytes = Buffer.alloc(Math.min(stat.size, 1_500_000));
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    checkSearchCancelled(signal);
+    const text = bytes.toString("utf8", 0, bytesRead);
     return text.includes("\u0000") ? undefined : text;
   } catch {
+    checkSearchCancelled(signal);
     return undefined;
-  }
+  } finally { await handle?.close(); }
 }
 
 function searchTerms(value: string): string[] {
