@@ -58,7 +58,7 @@ Codegraph를 쓰는 개발자에게 도움이 된다면, 마켓플레이스에�
 
 ## 초기 설정
 
-이 확장은 열린 워크스페이스 안에 `.codegraph` 디렉터리가 있을 때 활성화됩니다. 먼저 프로젝트에 Codegraph 인덱스가 준비되어 있어야 합니다.
+이 확장은 Codegraph 명령이나 뷰를 사용할 때 활성화된 뒤, 워크스페이스의 `.codegraph` 디렉터리를 확인합니다. 먼저 프로젝트에 Codegraph 인덱스가 준비되어 있어야 합니다.
 
 필요한 것:
 
@@ -318,7 +318,7 @@ npm run package
 
 ## 패키징
 
-로컬 VSIX 생성:
+개발 또는 설치 테스트용 로컬 VSIX 생성:
 
 ```sh
 npm run package
@@ -326,12 +326,21 @@ npm run package
 
 생성된 `.vsix`는 VS Code의 `Extensions: Install from VSIX`로 설치할 수 있습니다.
 
-공개 배포 전에는 다음을 확인하세요.
+공개 릴리스는 소스 우선 절차를 따릅니다.
+
+1. 릴리스 PR에서 `package.json`, `package-lock.json`, `CHANGELOG.md`를 갱신하고 `npm run package`를 실행합니다.
+2. 검증된 릴리스 소스를 `main`에 병합한 뒤 일치하는 `v<version>` annotated tag를 생성합니다.
+3. 태그 workflow가 VSIX를 빌드하고 SHA-256 체크섬과 함께 GitHub Release를 생성하도록 합니다.
+4. GitHub Release에 첨부된 바로 그 VSIX를 Visual Studio Marketplace에 업로드합니다.
+5. Marketplace에 공개된 버전을 확인합니다.
+
+다른 커밋에서 Marketplace 패키지를 다시 빌드하지 않습니다. 릴리스 PR을 만들기 전에는 다음을 확인하세요.
 
 - `package.json`의 `publisher`가 마켓플레이스 게시자 계정과 일치하는지 확인합니다.
 - repository, homepage, issue tracker 메타데이터가 공개 GitHub 저장소를 가리키는지 확인합니다.
-- `npm test`를 실행합니다.
-- 생성된 `.vsix`, 로컬 `.codegraph`, 테스트 산출물, `node_modules`가 커밋되지 않도록 확인합니다.
+- `npm run package`를 실행합니다.
+- `package.json`, `package-lock.json`, `CHANGELOG.md`의 첫 버전이 일치하는지 확인합니다.
+- 생성된 `.vsix`, 로컬 `.codegraph`, 테스트 산출물, `out`, `node_modules`가 커밋되지 않도록 확인합니다.
 
 ## 저장소 구성
 

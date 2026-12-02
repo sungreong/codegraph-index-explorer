@@ -64,8 +64,8 @@ developers who use Codegraph.
 
 ## Initial Setup
 
-Codegraph Explorer activates when the opened workspace contains a `.codegraph`
-directory.
+Codegraph Explorer activates when you use a Codegraph command or open its view,
+then checks the workspace for a `.codegraph` directory.
 
 Requirements:
 
@@ -342,7 +342,7 @@ See [the memory optimization report](docs/memory-optimization.md) for the multi-
 
 ## Packaging
 
-Create a local VSIX:
+Create a local VSIX for development or installation testing:
 
 ```sh
 npm run package
@@ -351,13 +351,29 @@ npm run package
 Install the generated `.vsix` from VS Code with
 `Extensions: Install from VSIX`.
 
-Before publishing publicly:
+Public releases use a source-first flow:
+
+1. Update `package.json`, `package-lock.json`, and `CHANGELOG.md` in a release
+   pull request, then run `npm run package`.
+2. Merge the verified release source into `main` and create the matching
+   annotated `v<version>` tag.
+3. Let the tag workflow build the VSIX and create the GitHub Release with a
+   SHA-256 checksum.
+4. Upload that exact GitHub Release VSIX to the Visual Studio Marketplace.
+5. Verify the published Marketplace version.
+
+Do not rebuild the Marketplace package from another commit. Before creating the
+release pull request:
 
 - Confirm the `publisher` value in `package.json` matches the Marketplace
   publisher account.
 - Confirm repository, homepage, and issue tracker metadata point at the public
   GitHub repository.
-- Run `npm test`.
+- Run `npm run package`.
+- Confirm `package.json`, `package-lock.json`, and the first `CHANGELOG.md`
+  version agree.
+- Confirm generated `.vsix` files, local `.codegraph` indexes, test artifacts,
+  `out`, and `node_modules` are not committed.
 - Confirm generated `.vsix` files, local `.codegraph` indexes, test artifacts,
   and `node_modules` are not committed.
 
