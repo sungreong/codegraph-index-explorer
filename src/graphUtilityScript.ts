@@ -28,6 +28,7 @@ export function getGraphUtilityScript(): string {
     }
 
     function showEmpty(message) {
+      state.renderRevision++;
       if (state.network) {
         state.network.destroy();
         state.network = null;
@@ -45,6 +46,11 @@ export function getGraphUtilityScript(): string {
     }
 
     function showLoading(message) {
+      if (state.network) {
+        els.graphStats.textContent = message;
+        document.getElementById('graphStatus').textContent = message;
+        return;
+      }
       if (state.network) {
         state.network.destroy();
         state.network = null;
@@ -138,6 +144,7 @@ export function getGraphUtilityScript(): string {
       state.controlsOpen = Boolean(open);
       document.body.classList.toggle('controls-collapsed', !state.controlsOpen);
       updateControlsButton();
+      persistView();
       setTimeout(() => {
         if (state.network) {
           state.network.redraw();
@@ -156,8 +163,10 @@ export function getGraphUtilityScript(): string {
 
     function setDetailsOpen(open) {
       state.detailsOpen = Boolean(open);
+      if (!state.detailsOpen) { state.graph.directoryListing = null; }
       document.body.classList.toggle('details-open', state.detailsOpen);
       updateDetailsButton();
+      persistView();
       setTimeout(() => {
         if (state.network) {
           state.network.redraw();
@@ -189,6 +198,7 @@ export function getGraphUtilityScript(): string {
       document.body.classList.toggle('mini-map-open', state.miniMapOpen);
       updateMiniMapButton();
       if (state.miniMapOpen) { renderMiniMap(); }
+      else { els.miniMap.innerHTML = ''; }
     }
 
     function updateLegendButton() {
@@ -250,7 +260,7 @@ export function getGraphUtilityScript(): string {
     function renderGraphInsight(graph) {
       if (!els.graphInsight) { return; }
       const counts = nodeTypeCounts(graph);
-      const hubs = topConnectedNodes(graph, 3).filter((node) => node.type !== 'root');
+      const hubs = (graph.hubs || []).slice(0, 3).filter((node) => node.type !== 'root');
       const root = graph.nodes.find((node) => node.type === 'root');
       const coverage = graphCoverageText(graph);
       const filterCount = activeFilterCount();
@@ -324,9 +334,10 @@ export function getGraphUtilityScript(): string {
         return counts.directory + ' dirs | ' + counts.file + ' files rendered';
       }
       const mode = els.mode.value;
-      if (mode === 'callers') { return counts.symbol + ' caller symbols point into the query'; }
-      if (mode === 'callees') { return 'query points to ' + counts.symbol + ' called symbols'; }
-      if (mode === 'impact') { return counts.symbol + ' symbols in the impact radius'; }
+      const baseCount = Number.isFinite(graph.rendered) ? graph.rendered : counts.symbol;
+      if (mode === 'callers') { return baseCount + ' caller symbols point into the query'; }
+      if (mode === 'callees') { return 'query points to ' + baseCount + ' called symbols'; }
+      if (mode === 'impact') { return baseCount + ' symbols in the impact query'; }
       if (mode === 'text') { return (counts.match || 0) + ' text matches mapped to ' + counts.file + ' files'; }
       if (mode === 'files') { return counts.directory + ' dirs | ' + counts.file + ' matching files'; }
       return counts.symbol + ' matching symbols mapped to ' + counts.file + ' files';
@@ -338,7 +349,7 @@ export function getGraphUtilityScript(): string {
       if (graph.omitted) {
         return 'partial map: ' + graph.rendered.toLocaleString() + '/' + graph.total.toLocaleString() + ' rendered (' + percent + '%)';
       }
-      return 'complete map: ' + graph.rendered.toLocaleString() + '/' + graph.total.toLocaleString() + ' rendered';
+      return 'loaded items: ' + graph.rendered.toLocaleString() + '/' + graph.total.toLocaleString() + ' rendered';
     }
 
     function graphModeTitle() {
@@ -371,6 +382,11 @@ export function getGraphUtilityScript(): string {
         .map((node) => ({ ...node, degree: degrees[node.id] || 0 }))
         .sort((left, right) => right.degree - left.degree)
         .slice(0, limit);
+    }
+
+    function refreshGraphHubs(graph) {
+      graph.hubs = topConnectedNodes(graph, 5);
+      state.hubIds = new Set(graph.hubs.slice(0, 4).map(node => node.id));
     }
 
     function nodeInsight(node, visibleNeighborCount) {
@@ -414,7 +430,12 @@ export function getGraphUtilityScript(): string {
         if (edge.from !== node.id && edge.to !== node.id) { return; }
         const direction = edge.from === node.id ? 'out' : 'in';
         const relation = edge.relation || 'linked';
-        const label = direction === 'out' ? relation + ' out' : relation + ' in';
+        const label = relation === 'contains' ? (direction === 'out' ? 'Contains' : 'In folder')
+          : relation === 'defined in' ? (direction === 'out' ? 'Defined in file' : 'Defines symbol')
+          : relation === 'search result' ? (direction === 'out' ? 'Search matches' : 'Matched by search')
+          : relation === 'impact' ? (direction === 'out' ? 'May affect' : 'May be affected by')
+          : relation === 'callers' || relation === 'callees' ? (direction === 'out' ? 'Calls' : 'Called by')
+          : relationLabel(relation);
         counts[label] = (counts[label] || 0) + 1;
       });
       return Object.keys(counts).sort().map((label) => ({ label, count: counts[label].toLocaleString() }));
@@ -490,12 +511,13 @@ export function getGraphUtilityScript(): string {
       const raw = node && node.raw || {};
       if (!raw.omitted) { return; }
       const current = Number(els.limit.value) || 80;
-      const next = showAll ? graphTotalLimit() : nextLimitValue(current);
+      const next = Math.min(MAX_GRAPH_ITEMS, current + 20, graphTotalLimit());
       if (!next || next === current) {
         els.graphStats.textContent = 'Graph is already at the highest limit | ' + graphOmissionText();
         updateLimitDownButton();
         return;
       }
+      checkpoint();
       if (showAll) {
         state.previousLimitBeforeAll = current;
       }
@@ -525,6 +547,7 @@ export function getGraphUtilityScript(): string {
         updateLimitDownButton();
         return;
       }
+      checkpoint();
       state.previousLimitBeforeAll = 0;
       setSelectValue(els.limit, String(next));
       resetSelection(true);
@@ -551,7 +574,7 @@ export function getGraphUtilityScript(): string {
       if ([...els.limit.options].some((option) => option.value === text)) { return; }
       const option = document.createElement('option');
       option.value = text;
-      option.textContent = value.toLocaleString() + ' nodes';
+      option.textContent = value.toLocaleString() + ' items';
       els.limit.appendChild(option);
     }
 
@@ -714,7 +737,7 @@ export function getGraphUtilityScript(): string {
 
     function graphMarkdownSummary() {
       const counts = nodeTypeCounts(state.graph);
-      const hubs = topConnectedNodes(state.graph, 5).filter((node) => node.type !== 'root');
+      const hubs = (state.graph.hubs || []).filter((node) => node.type !== 'root');
       const selected = findNode(state.selectedId);
       const lines = [
         '# ' + graphModeTitle(),

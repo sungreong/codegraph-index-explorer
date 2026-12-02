@@ -1,9 +1,8 @@
 import { getGraphScript } from "./graphScript";
 import { getGraphStyles } from "./graphStyles";
-import { getVisNetworkScript } from "./visNetworkAsset";
 import { webviewIcon } from "./webviewIcons";
 
-export function getGraphHtml(nonce: string): string {
+export function getGraphHtml(nonce: string, visNetworkUri: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -21,6 +20,9 @@ export function getGraphHtml(nonce: string): string {
         <div class="subtitle" id="workspace">Loading Codegraph workspace...</div>
       </div>
       <div class="topbar-meta">
+        <button class="ghost" id="graphHome" type="button">Start</button>
+        <button class="ghost" id="graphBack" type="button" disabled aria-label="Previous graph">Back</button>
+        <button class="ghost" id="graphForward" type="button" disabled aria-label="Next graph">Forward</button>
         <div class="summary" id="summary">0 nodes | 0 edges</div>
         <div class="index-freshness" id="indexFreshness" title="Codegraph index freshness">Index unknown</div>
         <button class="panel-toggle" id="toggleControls" type="button" title="Hide graph controls" aria-label="Hide graph controls" aria-expanded="true">Controls</button>
@@ -37,7 +39,7 @@ export function getGraphHtml(nonce: string): string {
       </div>
     </header>
     <form class="controls" id="graphForm">
-      <input id="query" type="search" placeholder="Filter indexed file paths..." autocomplete="off">
+      <input id="query" type="search" aria-label="Find a symbol or filter file paths" placeholder="Filter indexed file paths..." autocomplete="off">
       <div class="quick-selects">
         <select id="source" title="Graph source">
           <option value="files" selected>File structure</option>
@@ -47,13 +49,14 @@ export function getGraphHtml(nonce: string): string {
           <option value="symbols">Symbols</option>
           <option value="text">Text in files</option>
           <option value="files">File names</option>
-          <option value="callers">Callers</option>
-          <option value="callees">Callees</option>
-          <option value="impact">Impact</option>
+          <option value="callers">Called by · Callers</option>
+          <option value="callees">Calls · Callees</option>
+          <option value="impact">Change impact</option>
         </select>
       </div>
       <div class="icon-actions" aria-label="Graph actions">
-        <button class="icon-button primary" type="submit" title="Render graph" aria-label="Render graph">${graphIcon("play")}</button>
+        <button class="primary" type="submit" title="Render graph" aria-label="Render graph">Explore</button>
+        <button class="ghost" id="toggleNodeList" type="button" aria-expanded="false">Results</button>
         <button class="icon-button ghost" id="fitView" type="button" title="Fit view" aria-label="Fit view">${graphIcon("fit")}</button>
         <button class="icon-button ghost" id="toggleDetails" type="button" title="Show details" aria-label="Show details">${graphIcon("info")}</button>
         <details class="action-menu" id="viewActions">
@@ -61,6 +64,7 @@ export function getGraphHtml(nonce: string): string {
           <div class="action-menu-panel">
             <button class="ghost menu-action" id="resetView" type="button" title="Reset view" aria-label="Reset view"><span>${graphIcon("refresh")}</span>Reset view</button>
             <button class="ghost menu-action" id="stepLimitDown" type="button" title="Show fewer nodes" aria-label="Show fewer nodes"><span>${graphIcon("minus")}</span>Fewer nodes</button>
+            <button class="ghost menu-action" id="collapseExpansion" type="button" disabled>Collapse last expansion</button>
             <button class="ghost menu-action" id="toggleFocus" type="button" title="Focus only" aria-label="Focus only"><span>${graphIcon("target")}</span>Focus</button>
             <button class="ghost menu-action" id="clearFocus" type="button" title="Clear focus" aria-label="Clear focus"><span>${graphIcon("x")}</span>Clear focus</button>
             <button class="ghost menu-action" id="toggleMotion" type="button" title="Start motion" aria-label="Start motion"><span>${graphIcon("play")}</span>Motion</button>
@@ -105,13 +109,14 @@ export function getGraphHtml(nonce: string): string {
           <option value="force" selected>Spread</option>
         </select>
             </label>
-            <label><span>Depth</span>
-        <select id="depthMode" title="Depth">
-          <option value="0.65">Soft depth</option>
-          <option value="1" selected>Medium depth</option>
-          <option value="1.45">Deep space</option>
+            <label><span>Layout distance</span>
+        <select id="depthMode" title="Visual distance, not relationship depth">
+          <option value="0.65">Near</option>
+          <option value="1" selected>Balanced</option>
+          <option value="1.45">Far</option>
         </select>
             </label>
+            <label><span>Relationship depth</span><select id="relationDepth" title="Impact traversal depth"><option value="1" selected>1 step</option><option value="2">2 steps</option></select></label>
             <label><span>Spacing</span>
         <select id="spacingMode" title="Spacing">
           <option value="0.82">Compact spacing</option>
@@ -131,11 +136,11 @@ export function getGraphHtml(nonce: string): string {
             </label>
             <label><span>Limit</span>
         <select id="limit" title="Node limit">
-          <option value="20">20 nodes</option>
-          <option value="40">40 nodes</option>
-          <option value="80" selected>80 nodes</option>
-          <option value="120">120 nodes</option>
-          <option value="200">200 nodes</option>
+          <option value="20">20 items</option>
+          <option value="40">40 items</option>
+          <option value="80" selected>80 items</option>
+          <option value="120">120 items</option>
+          <option value="200">200 items</option>
         </select>
             </label>
           </div>
@@ -144,6 +149,19 @@ export function getGraphHtml(nonce: string): string {
     </form>
     <main class="graph-stage">
       <section class="canvas-wrap">
+        <section class="graph-welcome" id="graphWelcome" aria-label="Choose an exploration task" hidden>
+          <h2>What would you like to explore?</h2>
+          <p>Start small. Follow connections as you need them.</p>
+          <button id="startCurrentFile" type="button" disabled><strong>Start from current code</strong><span>Find callers of the symbol at your cursor, or locate the current file.</span></button>
+          <button id="startSymbol" type="button"><strong>Find a function or class</strong><span>Search by name, inspect its source, then follow callers or callees.</span></button>
+          <button id="startFolders" type="button"><strong>Browse project folders</strong><span>Explore indexed files and narrow to a directory.</span></button>
+        </section>
+        <section id="nodeList" class="node-list" aria-label="Graph results" hidden>
+          <label for="nodeListFilter">Find in this graph</label><input id="nodeListFilter" type="search" placeholder="Name or file path">
+          <div id="nodeListCount" role="status"></div><div id="nodeListItems"></div>
+          <div class="pager"><button id="nodeListPrev" type="button">Previous</button><button id="nodeListNext" type="button">Next</button></div>
+        </section>
+        <div id="graphStatus" class="graph-status" role="status" aria-live="polite"></div>
         <div class="graph-insight" id="graphInsight">Render a graph to see structure hints.</div>
         <div class="legend">
           <span><i class="dot root"></i>Root</span>
@@ -184,8 +202,7 @@ export function getGraphHtml(nonce: string): string {
       </aside>
     </main>
   </div>
-  <script nonce="${escapeAttribute(nonce)}">${escapeScriptContent(getVisNetworkScript())}</script>
-  <script nonce="${escapeAttribute(nonce)}">${escapeScriptContent(getGraphScript())}</script>
+  <script nonce="${escapeAttribute(nonce)}" data-renderer-uri="${escapeAttribute(visNetworkUri)}">${escapeScriptContent(getGraphScript())}</script>
 </body>
 </html>`;
 }

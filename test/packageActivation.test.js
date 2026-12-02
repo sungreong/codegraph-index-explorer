@@ -14,11 +14,15 @@ assert.ok(
   fs.existsSync(path.join(__dirname, "..", manifest.contributes.viewsContainers.activitybar[0].icon)),
   "activity bar icon should exist",
 );
-assert.ok(manifest.activationEvents.includes("workspaceContains:.codegraph"));
+assert.ok(!manifest.activationEvents.includes("workspaceContains:.codegraph"));
 assert.ok(manifest.activationEvents.includes("onView:codegraph.actions"));
 assert.ok(!manifest.activationEvents.includes("onStartupFinished"));
 assert.ok(!manifest.activationEvents.includes("onCommand:codegraph.showUpdateHistory"));
-assert.equal(manifest.contributes.configuration.properties["codegraph.preloadOnActivation"].default, true);
+assert.equal(manifest.contributes.configuration.properties["codegraph.preloadOnActivation"].default, false);
+assert.match(
+  manifest.contributes.configuration.properties["codegraph.preloadOnActivation"].deprecationMessage,
+  /loads workspace data on demand/i,
+);
 assert.equal(
   manifest.contributes.commands.some((item) => item.command === "codegraph.showUpdateHistory"),
   false,
@@ -35,6 +39,6 @@ assert.equal(
 const searchKeybinding = manifest.contributes.keybindings.find((item) => item.command === "codegraph.search");
 assert.equal(searchKeybinding.key, "ctrl+alt+g");
 assert.equal(searchKeybinding.mac, "cmd+alt+g");
-assert.equal(searchKeybinding.when, "codegraph.active");
+assert.equal(searchKeybinding.when, undefined);
 
 console.log("package activation tests passed");

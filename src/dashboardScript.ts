@@ -1,9 +1,16 @@
+import { getDashboardSearchScript } from "./dashboardSearchScript";
+
 export function getDashboardScript(): string {
   return `
     const vscode = acquireVsCodeApi();
     const savedState = vscode.getState && vscode.getState();
+    if (savedState && savedState.dashboard) {
+      ['results','related','relationshipSummaries','selectedResult','selectedResultKeys'].forEach(key => { delete savedState.dashboard[key]; });
+    }
     let state = {
       files: [],
+      fileTotal: 0,
+      filePageRequested: false,
       results: [],
       related: [],
       relationshipSummaries: {},
@@ -20,8 +27,11 @@ export function getDashboardScript(): string {
       resultPage: 1,
       filePageSize: 25,
       resultPageSize: 25,
-      ...(savedState && savedState.dashboard ? savedState.dashboard : {})
+      ...(savedState && savedState.dashboard ? {inputs:savedState.dashboard.inputs,
+        selectedResultKey:savedState.dashboard.selectedResultKey,
+        resultPageSize:savedState.dashboard.resultPageSize, filePageSize:savedState.dashboard.filePageSize} : {})
     };
+    ${getDashboardSearchScript()}
     const els = {
       workspace: document.getElementById('workspace'), status: document.getElementById('status'),
       filesMetric: document.getElementById('filesMetric'), nodesMetric: document.getElementById('nodesMetric'), edgesMetric: document.getElementById('edgesMetric'),
@@ -56,12 +66,12 @@ export function getDashboardScript(): string {
     els.modeFilter.addEventListener('change', syncSearchControls);
     els.fileFilter.addEventListener('change', () => { state.filePage = 1; loadFilesFromCodegraph(); });
     els.filePattern.addEventListener('change', () => { state.filePage = 1; loadFilesFromCodegraph(); });
-    els.filesPrev.addEventListener('click', () => { state.filePage = Math.max(1, state.filePage - 1); renderFiles(); });
-    els.filesNext.addEventListener('click', () => { state.filePage += 1; renderFiles(); });
+    els.filesPrev.addEventListener('click', () => loadFilesFromCodegraph(state.filePage - 1));
+    els.filesNext.addEventListener('click', () => loadFilesFromCodegraph(state.filePage + 1));
     els.resultsPrev.addEventListener('click', () => { state.resultPage = Math.max(1, state.resultPage - 1); renderResults('last'); });
     els.resultsNext.addEventListener('click', () => { state.resultPage += 1; renderResults('first'); });
-    els.filesJump.addEventListener('change', () => { state.filePage = Number(els.filesJump.value) || 1; renderFiles(); });
-    els.filesPageSize.addEventListener('change', () => { state.filePageSize = Number(els.filesPageSize.value); state.filePage = 1; renderFiles(); });
+    els.filesJump.addEventListener('change', () => loadFilesFromCodegraph(Number(els.filesJump.value) || 1));
+    els.filesPageSize.addEventListener('change', () => { state.filePageSize = Number(els.filesPageSize.value); loadFilesFromCodegraph(1); });
     els.resultsPageSize.addEventListener('change', () => { state.resultPageSize = Number(els.resultsPageSize.value); state.resultPage = 1; renderResults('first'); });
     els.openGraph.addEventListener('click', () => vscode.postMessage(graphPayload()));
     els.selectVisibleResults.addEventListener('click', toggleVisibleResultSelection);
@@ -84,7 +94,6 @@ export function getDashboardScript(): string {
       }
       if (action === 'load-files') {
         state.filePage = 1;
-        loadFilesFromCodegraph();
         activateTab('files');
       }
       if (action === 'copy-setup-prompt') { vscode.postMessage({ type: 'copySetupPrompt' }); }
@@ -102,8 +111,16 @@ export function getDashboardScript(): string {
     window.addEventListener('message', (event) => {
       const message = event.data;
       if (message.type === 'state') {
+        if (message.workspaceGeneration !== state.workspaceGeneration || !message.active) {
+          resetFilePage();
+        }
+        if (state.workspacePath && state.workspacePath !== message.workspacePath) {
+          state.results = []; state.related = []; state.selectedResult = undefined;
+          state.relationshipSummaries = {}; searchRestorePending = true;
+        }
         state = { ...state, ...message };
         resetRelationshipSummariesIfContextChanged();
+        restoreSearchUi(message);
         renderState();
         persistDashboardState();
       }
@@ -112,6 +129,11 @@ export function getDashboardScript(): string {
         if (message.requestId && message.requestId !== state.searchRequestId) { return; }
         state.searchLoading = false;
         state.results = message.results || [];
+        state.relationshipSummaries = {}; state.selectedResult = undefined;
+        state.completedQuery = message.query || els.query.value.trim();
+        searchPreviewKey = ''; searchPreviewText = ''; searchPreviewGeneration++;
+        document.getElementById('searchNotice').textContent = message.notice || '';
+        document.getElementById('searchRecovery').hidden = Boolean(state.results.length || message.error);
         state.selectedResultKeys = {};
         state.resultPage = 1;
         setError(els.searchError, message.error);
@@ -123,7 +145,8 @@ export function getDashboardScript(): string {
         if (message.requestId && message.requestId !== state.filesRequestId) { return; }
         state.filesLoading = false;
         state.files = message.files || [];
-        state.filePage = 1;
+        state.fileTotal = message.total || 0;
+        state.filePage = message.page || 1;
         setError(els.fileError, message.error);
         renderFiles();
         persistDashboardState();
@@ -141,12 +164,14 @@ export function getDashboardScript(): string {
       }
       if (message.type === 'relationshipSummary') {
         const cacheKey = message.cacheKey || message.symbol;
+        if (Object.keys(state.relationshipSummaries).length >= 20 && !state.relationshipSummaries[cacheKey]) { state.relationshipSummaries = {}; }
         state.relationshipSummaries[cacheKey] = message;
         updateRowRelationshipBadges(cacheKey);
         if (state.selectedResult && relationshipKey(state.selectedResult) === cacheKey) { renderSelection(); }
         persistDashboardState();
       }
       if (message.type === 'error') { setError(els.searchError, message.message); }
+      if (message.type === 'sourcePreview') { handleSearchPreview(message); }
     });
     function renderState() {
       els.workspace.textContent = state.workspaceName ? state.workspaceName + ' | ' + state.workspacePath : 'No Codegraph workspace';
@@ -160,7 +185,8 @@ export function getDashboardScript(): string {
         if (state.activeTab) { activateTab(state.activeTab); }
         return;
       }
-      setError(els.fileError, state.error); renderFiles(); renderResults(); renderContext(); renderCommandPreview(); syncSearchControls();
+      if (state.activeTab === 'files') { renderFiles(); }
+      renderResults(); renderContext(); renderCommandPreview(); syncSearchControls();
       if (state.activeTab) { activateTab(state.activeTab); }
     }
     function setWorkspaceControlsEnabled(enabled) {
@@ -180,6 +206,12 @@ export function getDashboardScript(): string {
       setError(els.fileError, undefined);
     }
     function activateTab(name) {
+      if (state.activeTab === 'files' && name !== 'files') {
+        vscode.postMessage({ type: 'releaseFiles' });
+        resetFilePage();
+        els.files.innerHTML = '';
+        setError(els.fileError, undefined);
+      }
       document.querySelectorAll('.tab[data-tab]').forEach((tab) => {
         const active = tab.dataset.tab === name;
         tab.classList.toggle('active', active);
@@ -187,16 +219,36 @@ export function getDashboardScript(): string {
       });
       document.querySelectorAll('.tab-panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'tab-' + name));
       state.activeTab = name;
+      if (name === 'files' && state.active && !state.filePageRequested) {
+        loadFilesFromCodegraph(state.filePage);
+      }
+      if (name === 'search' && deferredSearchQuery && state.active) {
+        const query = deferredSearchQuery;
+        deferredSearchQuery = '';
+        if (query === els.query.value.trim() && !state.searchLoading && !state.completedQuery) {
+          const requestId = ++state.searchRequestId;
+          setSearchLoading(query);
+          vscode.postMessage(searchPayload(query, requestId));
+        }
+      }
       persistDashboardState();
     }
-    function loadFilesFromCodegraph() {
+    function resetFilePage() {
+      state.filesRequestId++;
+      state.filePageRequested = false;
+      state.files = [];
+      state.fileTotal = 0;
+      state.filesLoading = false;
+    }
+    function loadFilesFromCodegraph(page = 1) {
       const requestId = ++state.filesRequestId;
+      state.filePageRequested = true;
       state.filesLoading = true;
       renderFiles();
-      vscode.postMessage({ type: 'loadFiles', filter: els.fileFilter.value.trim(), pattern: els.filePattern.value.trim(), requestId });
+      vscode.postMessage({ type: 'loadFiles', filter: els.fileFilter.value.trim(), pattern: els.filePattern.value.trim(), page, pageSize: state.filePageSize || 25, requestId });
     }
     function searchPayload(query, requestId) {
-      return { type: 'search', query, mode: els.modeFilter.value, kind: els.modeFilter.value === 'symbols' ? els.kindFilter.value : '', limit: Number(els.limitInput.value) || 20, depth: Number(els.depthInput.value) || 2, requestId };
+      return { type: 'search', query, mode: els.modeFilter.value, kind: els.modeFilter.value === 'symbols' ? els.kindFilter.value : '', limit: Number(els.limitInput.value) || 20, depth: Number(els.depthInput.value) || 2, requestId, ...searchFilterPayload() };
     }
     function graphPayload() {
       const query = els.query.value.trim();
@@ -241,22 +293,28 @@ export function getDashboardScript(): string {
     }
     function renderFiles() {
       const files = state.files || [];
-      const page = paginate(files, state.filePage, state.filePageSize);
-      state.filePage = page.page; els.filesCount.textContent = (state.filesLoading ? 'Loading... | ' : '') + files.length.toLocaleString() + ' files'; els.filesPage.textContent = page.page + ' / ' + page.totalPages;
-      els.filesJump.max = String(page.totalPages); els.filesJump.value = String(page.page); els.filesPrev.disabled = page.page <= 1; els.filesNext.disabled = page.page >= page.totalPages;
-      renderPageNumbers(els.filesNumbers, page.page, page.totalPages, (nextPage) => { state.filePage = nextPage; renderFiles(); });
+      const totalPages = Math.max(1, Math.ceil(state.fileTotal / (state.filePageSize || 25)));
+      els.filesCount.textContent = state.filesLoading ? 'Loading files…' : state.fileTotal.toLocaleString() + ' files';
+      els.filesPage.textContent = state.filePage + ' / ' + totalPages;
+      els.filesJump.max = String(totalPages);
+      els.filesJump.value = String(state.filePage);
+      els.filesPrev.disabled = state.filesLoading || state.filePage <= 1;
+      els.filesNext.disabled = state.filesLoading || state.filePage >= totalPages;
+      renderPageNumbers(els.filesNumbers, state.filePage, totalPages, loadFilesFromCodegraph);
       if (files.length === 0) {
         els.files.innerHTML = state.filesLoading
           ? '<div class="empty"><strong>Loading indexed files...</strong><p>Reading Codegraph file metadata for this workspace.</p></div>'
           : '<div class="empty"><strong>No indexed files match this filter.</strong><p>Clear the directory or pattern filter, or open the full file graph to inspect the current index.</p><div class="empty-actions"><button class="ghost" type="button" data-dashboard-action="file-graph">Open file structure graph</button></div></div>';
         return;
       }
-      els.files.innerHTML = page.items.map((file, index) => rowHtml({ title: file.path, detail: [file.language, typeof file.symbols === 'number' ? file.symbols + ' symbols' : undefined].filter(Boolean).join(' | '), badge: file.language || 'file', action: 'openFile', index, preview: true })).join('');
-      wireRows(els.files, page.items, 'openFile');
+      els.files.innerHTML = files.map((file, index) => rowHtml({ title: file.path, detail: [file.language, typeof file.symbols === 'number' ? file.symbols + ' symbols' : undefined].filter(Boolean).join(' | '), badge: file.language || 'file', action: 'openFile', index, preview: true })).join('');
+      wireRows(els.files, files, 'openFile');
       persistDashboardState();
     }
     function renderResults(selectionHint) {
-      const results = state.results || [];
+      const grouped = document.getElementById('groupByFile').checked;
+      const results = grouped ? [...(state.results || [])].sort((a,b)=>a.file.localeCompare(b.file)) : state.results || [];
+      document.getElementById('cancelSearch').disabled = !state.searchLoading;
       const page = paginate(results, state.resultPage, state.resultPageSize);
       state.visibleResults = page.items;
       state.resultPage = page.page; els.resultsCount.textContent = (state.searchLoading ? 'Searching... | ' : '') + results.length.toLocaleString() + ' results'; els.resultsPage.textContent = page.page + ' / ' + page.totalPages;
@@ -270,12 +328,13 @@ export function getDashboardScript(): string {
         state.visibleResults = [];
         els.results.innerHTML = state.searchLoading
           ? '<div class="empty"><strong>Searching Codegraph...</strong><p>Matches will appear with exact file, line, and relationship actions.</p></div>'
+          : state.completedQuery ? '<div class="empty"><strong>No matches for “' + escapeHtml(state.completedQuery) + '”.</strong><p>Try the search mode and scope options above.</p></div>'
           : '<div class="empty"><strong>Search, inspect, hand off.</strong><p>Find a symbol, inspect callers/callees/impact, then open the exact location or copy an agent-ready prompt.</p><div class="empty-actions"><button class="ghost" type="button" data-dashboard-action="sample-search" data-query="extension">Try search: extension</button><button class="ghost" type="button" data-dashboard-action="load-files">Browse indexed files</button><button class="ghost" type="button" data-dashboard-action="file-graph">Open file graph</button></div></div>';
         renderSelection();
         renderCopyControls();
         return;
       }
-      els.results.innerHTML = page.items.map((result, index) => rowHtml({ title: result.name, detail: [result.file + (result.line ? ':' + result.line : ''), result.signature || result.detail].filter(Boolean).join(' | '), relations: relationshipBadgesHtml(result), relationKey: supportsRelationships(result) ? relationshipKey(result) : '', badge: result.kind || 'symbol', action: 'openResult', index, symbol: result.name, actions: true, preview: true, selectable: true, checked: isResultSelected(result) })).join('');
+      els.results.innerHTML = page.items.map((result, index) => (grouped && (index === 0 || page.items[index-1].file !== result.file) ? '<div class="file-group-heading">' + escapeHtml(result.file) + '</div>' : '') + rowHtml({ title: result.name, detail: [result.file + (result.line ? ':' + result.line : ''), result.signature || result.detail].filter(Boolean).join(' | '), relations: relationshipBadgesHtml(result), relationKey: supportsRelationships(result) ? relationshipKey(result) : '', badge: result.kind || 'symbol', action: 'openResult', index, symbol: result.name, actions: true, preview: true, selectable: true, checked: isResultSelected(result) })).join('');
       wireRows(els.results, page.items, 'openResult');
       ensureVisibleResultSelection(page.items, selectionHint);
       renderSelection();
@@ -295,7 +354,7 @@ export function getDashboardScript(): string {
       const selected = role === 'option' ? ' aria-selected="false"' : '';
       return '<div class="row" role="' + role + '"' + selected + ' tabindex="0" data-action="' + item.action + '" data-index="' + item.index + '">' +
         selectionCheckboxHtml(item) +
-        '<div><div class="row-title">' + escapeHtml(item.title) + '</div><div class="row-detail">' + escapeHtml(item.detail || '') + '</div>' + relationshipRowHtml(item) + '</div>' +
+        '<div><div class="row-title">' + (item.action === 'openResult' ? highlightSearch(item.title) : escapeHtml(item.title)) + '</div><div class="row-detail">' + (item.action === 'openResult' ? highlightSearch(item.detail || '') : escapeHtml(item.detail || '')) + '</div>' + relationshipRowHtml(item) + '</div>' +
         '<div class="row-side"><div class="badge">' + escapeHtml(item.badge) + '</div>' + actionButtons(item) + previewButton(item) + '</div>' +
         '<div class="inline-detail" hidden></div></div>';
     }
@@ -561,6 +620,7 @@ export function getDashboardScript(): string {
       const summary = canInspectRelationships ? relationshipSummaryFor(item) : undefined;
       els.selectionPanel.innerHTML = '<div class="index-note">' + escapeHtml(indexSummary()) + '</div><div class="inspector-head"><div><span>' + escapeHtml(item.kind || 'symbol') + '</span><strong>' + escapeHtml(item.name || location) + '</strong></div><div class="badge">' + escapeHtml(item.kind || 'symbol') + '</div></div>' +
         '<div class="inspector-location">' + escapeHtml(location) + '</div>' +
+        '<pre id="searchSourcePreview" class="search-source-preview" aria-label="Source preview">Loading source preview…</pre>' +
         '<div class="inspector-detail">' + escapeHtml(detail) + '</div>' +
         relationshipSummaryHtml(item, summary) +
         '<div class="inspector-actions"><button class="ghost primary-action" id="inspectOpen" type="button">Open</button><button class="ghost" id="inspectGraph" type="button">Graph</button>' + (canInspectRelationships ? '<button class="ghost" id="inspectCallers" type="button">' + escapeHtml(relationshipActionLabel('List callers', summary && summary.callers)) + '</button><button class="ghost" id="inspectCallees" type="button">' + escapeHtml(relationshipActionLabel('List callees', summary && summary.callees)) + '</button><button class="ghost" id="inspectImpact" type="button">' + escapeHtml(relationshipActionLabel('List impact', summary && summary.impact)) + '</button>' : '') + '</div>';
@@ -575,6 +635,7 @@ export function getDashboardScript(): string {
         button.addEventListener('click', () => openGraphForResult(item, button.dataset.graphMode));
       });
       if (canInspectRelationships) { requestRelationshipSummary(item); }
+      requestSearchPreview(item);
     }
     function relationshipSummaryFor(item) {
       return item ? state.relationshipSummaries[relationshipKey(item)] : undefined;
@@ -741,43 +802,6 @@ export function getDashboardScript(): string {
       if (state.filePageSize) { els.filesPageSize.value = String(state.filePageSize); }
       syncSearchControls();
     }
-    function persistDashboardState() {
-      if (!vscode.setState) { return; }
-      const selectedResultKey = state.selectedResult ? relationshipKey(state.selectedResult) : state.selectedResultKey;
-      const inputs = {
-        query: els.query.value,
-        mode: els.modeFilter.value,
-        kind: els.kindFilter.value,
-        detailMode: els.detailMode.value,
-        limit: els.limitInput.value,
-        depth: els.depthInput.value,
-        fileFilter: els.fileFilter.value,
-        filePattern: els.filePattern.value,
-        agentQuestion: els.agentQuestion.value
-      };
-      state.inputs = inputs;
-      state.selectedResultKey = selectedResultKey;
-      vscode.setState({
-        dashboard: {
-          activeTab: state.activeTab,
-          inputs,
-          results: state.results || [],
-          related: state.related || [],
-          relatedMode: state.relatedMode,
-          relatedSymbol: state.relatedSymbol,
-          relatedError: state.relatedError,
-          relationshipSummaries: state.relationshipSummaries || {},
-          relationshipSummaryContext: state.relationshipSummaryContext || '',
-          selectedResult: state.selectedResult,
-          selectedResultKey,
-          selectedResultKeys: state.selectedResultKeys || {},
-          filePage: state.filePage,
-          resultPage: state.resultPage,
-          filePageSize: state.filePageSize,
-          resultPageSize: state.resultPageSize
-        }
-      });
-    }
     function paginate(items, page, pageSize) {
       const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
       const safePage = Math.min(Math.max(1, page), totalPages);
@@ -821,6 +845,7 @@ export function getDashboardScript(): string {
     function escapeHtml(value) {
       return String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
     }
+    wireSearchUx();
     vscode.postMessage({ type: 'ready' });
   `;
 }

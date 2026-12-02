@@ -2,10 +2,13 @@ import { getGraphCoreScript } from "./graphCoreScript";
 import { getGraphInteractionScript } from "./graphInteractionScript";
 import { getGraphUtilityScript } from "./graphUtilityScript";
 import { webviewIconScript } from "./webviewIcons";
+import { getGraphUxScript } from "./graphUxScript";
 
 export function getGraphScript(): string {
   return `
     const vscode = acquireVsCodeApi();
+    const graphScriptElement = document.currentScript;
+    let rendererLoad;
     const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     ${webviewIconScript()}
     const state = {
@@ -28,7 +31,7 @@ export function getGraphScript(): string {
       activeClusterNodeIds: new Set(),
       clusterGroups: new Map(),
       focusOnly: false,
-      motion: !reduceMotion,
+      motion: false,
       orbit: false,
       detailsOpen: false,
       legendOpen: false,
@@ -48,6 +51,8 @@ export function getGraphScript(): string {
       activityOpen: false,
       theme: null
     };
+
+    ${getGraphUxScript()}
     const els = {
       workspace: document.getElementById('workspace'),
       summary: document.getElementById('summary'),
@@ -107,19 +112,21 @@ export function getGraphScript(): string {
 
     els.form.addEventListener('submit', (event) => {
       event.preventDefault();
+      checkpoint();
       resetSelection(true);
       requestGraphData();
     });
     els.source.addEventListener('change', () => {
+      checkpoint();
       syncGraphControls();
       resetSelection(true);
       requestGraphData();
     });
     els.mode.addEventListener('change', syncGraphControls);
-    els.layout.addEventListener('change', render);
+    els.layout.addEventListener('change', () => { checkpoint(); updateNetworkOptions(); persistView(); });
     els.depthMode.addEventListener('change', updateNetworkOptions);
     els.spacingMode.addEventListener('change', updateNetworkOptions);
-    els.labelMode.addEventListener('change', updateFocusStyles);
+    els.labelMode.addEventListener('change', () => updateFocusStyles());
     els.filePattern.addEventListener('change', () => {
       if (els.source.value === 'files') {
         resetSelection(true);
@@ -127,8 +134,9 @@ export function getGraphScript(): string {
       }
     });
     els.limit.addEventListener('change', () => {
+      checkpoint();
       state.previousLimitBeforeAll = 0;
-      render();
+      requestGraphData();
     });
     els.stepLimitDown.addEventListener('click', collapseGraphLimit);
     els.resetView.addEventListener('click', () => {
@@ -160,6 +168,7 @@ export function getGraphScript(): string {
       state.focusOnly = !state.focusOnly;
       updateFocusButton();
       updateFocusStyles();
+      persistView();
     });
     els.clearFocus.addEventListener('click', () => {
       resetSelection(true);
@@ -228,6 +237,7 @@ export function getGraphScript(): string {
         return;
       }
       if (event.key === 'Enter' && !isTypingTarget(event.target)) {
+        if (event.defaultPrevented || (event.target && event.target.closest && event.target.closest('button, a, summary, [role="button"]'))) { return; }
         const selected = findNode(state.selectedId);
         if (canOpenNode(selected)) {
           event.preventDefault();
@@ -275,6 +285,7 @@ export function getGraphScript(): string {
       document.body.classList.toggle('narrow-graph', window.innerWidth < 720);
       if (state.network) {
         state.network.redraw();
+        if (state.selectedId) { state.network.focus(state.selectedId, { scale: state.network.getScale(), animation: false }); }
         renderMiniMap();
         renderClusterOverlay(true);
       }
@@ -282,16 +293,18 @@ export function getGraphScript(): string {
     document.body.classList.toggle('narrow-graph', window.innerWidth < 720);
     window.addEventListener('message', (event) => {
       const message = event.data;
+      if (explorationPaused && ['filesResults', 'graphResults', 'expandedNode', 'loading', 'error', 'sourcePreview'].includes(message.type)) { return; }
       if (message.type === 'state') {
         state.workspacePath = message.workspacePath || '';
         state.indexUpdatedAt = Number(message.indexUpdatedAt) || 0;
         els.workspace.textContent = message.workspaceName ? message.workspaceName + ' | ' + message.workspacePath : 'No Codegraph workspace';
         syncGraphControls();
         updateIndexFreshness();
-        applyInitialGraph(message.initialGraph);
+        bootstrapGraph(message);
       }
       if (message.type === 'filesResults') {
         if (!acceptGraphMessage(message)) { return; }
+        graphStarted = true;
         state.files = message.files || [];
         state.results = [];
         state.expandedKeys = new Set();
@@ -306,7 +319,9 @@ export function getGraphScript(): string {
       }
       if (message.type === 'graphResults') {
         if (!acceptGraphMessage(message)) { return; }
+        graphStarted = true;
         state.results = message.results || [];
+        state.files = [];
         state.expandedKeys = new Set();
         state.expandedCount = 0;
         state.activeClusterKey = '';
@@ -326,10 +341,13 @@ export function getGraphScript(): string {
         if (!acceptExpansionMessage(message)) { return; }
         mergeExpandedNode(message);
       }
+      if (message.type === 'sourcePreview') { showNodePreview(message); }
       if (message.type === 'error') {
         if (!acceptGraphMessage(message)) { return; }
         recordActivity('error', message.message || 'Codegraph command failed.');
         showEmpty(message.message || 'Codegraph command failed.');
+        restoreTarget = null; replaySteps = []; replaying = false; expansionSteps = [];
+        persistView();
       }
       if (message.type === 'indexChanged') {
         state.indexUpdatedAt = Number(message.indexUpdatedAt) || Date.now();
@@ -370,8 +388,16 @@ export function getGraphScript(): string {
     }
 
     function requestGraphData(trackActivity, force) {
+      state.renderRevision++;
+      explorationPaused = false;
+      graphStarted = true;
+      document.getElementById('graphWelcome').hidden = true;
+      document.body.classList.remove('welcome-mode');
+      if (!restoreTarget) { expansionSteps = []; replaySteps = []; }
+      persistView();
       syncGraphControls();
       if (trackActivity !== false) { recordActivity('loading', 'Requesting ' + graphRequestLabel()); }
+      if ((els.source.value === 'files' || els.query.value.trim()) && !isVisNetworkReady()) { loadGraphRenderer(); }
       if (els.source.value === 'files') {
         vscode.postMessage({ type: 'loadFiles', filter: els.query.value.trim(), pattern: els.filePattern.value.trim(), force: Boolean(force) });
         return;
@@ -379,6 +405,8 @@ export function getGraphScript(): string {
       const query = els.query.value.trim();
       if (!query) {
         showEmpty('Enter a symbol query, or switch to File structure.');
+        restoreTarget = null; replaySteps = []; replaying = false;
+        persistView();
         return;
       }
       vscode.postMessage({
@@ -387,7 +415,7 @@ export function getGraphScript(): string {
         mode: els.mode.value,
         kind: els.mode.value === 'symbols' ? els.kind.value : '',
         limit: Number(els.limit.value) || 80,
-        depth: 2,
+        depth: Number(document.getElementById('relationDepth').value) || 1,
         force: Boolean(force)
       });
     }
@@ -405,11 +433,13 @@ export function getGraphScript(): string {
       };
       els.query.placeholder = fileSource ? 'Filter indexed file paths...' : (placeholders[mode] || 'Search graph...');
       els.mode.disabled = fileSource;
+      els.mode.hidden = fileSource;
       els.mode.title = fileSource ? 'Search mode is used with Search graph' : 'Search graph mode';
       els.kind.disabled = fileSource || mode !== 'symbols';
       els.kind.title = !fileSource && mode === 'symbols' ? 'Filter symbol kind' : 'Kind filter only applies to Symbols';
       els.filePattern.disabled = !fileSource;
       els.filePattern.title = fileSource ? 'File pattern' : 'Pattern only applies to File structure';
+      document.getElementById('relationDepth').disabled = fileSource || mode !== 'impact';
     }
 
     function refreshCurrentGraph() {
@@ -501,8 +531,27 @@ export function getGraphScript(): string {
 
     function render() {
       const revision = ++state.renderRevision;
-      showLoading('Preparing graph...');
-      requestAnimationFrame(() => renderGraphNow(revision));
+      if (!state.network) { showLoading('Preparing graph...'); }
+      const draw = () => requestAnimationFrame(() => renderGraphNow(revision));
+      if (isVisNetworkReady()) { draw(); }
+      else { loadGraphRenderer().then(draw); }
+    }
+
+    function loadGraphRenderer() {
+      if (!rendererLoad) {
+        rendererLoad = new Promise(resolve => {
+          const script = document.createElement('script');
+          script.nonce = graphScriptElement.nonce;
+          script.src = graphScriptElement.dataset.rendererUri;
+          script.onload = script.onerror = () => {
+            rendererLoad = undefined;
+            script.remove();
+            resolve();
+          };
+          document.head.appendChild(script);
+        });
+      }
+      return rendererLoad;
     }
 
     function renderGraphNow(revision) {
@@ -519,11 +568,13 @@ export function getGraphScript(): string {
         return;
       }
       state.theme = themeColors();
-      state.hubIds = new Set(topConnectedNodes(graph, 4).map((node) => node.id));
+      const previousPositions = state.network ? state.network.getPositions() : {};
+      const previousViewport = state.network ? { position: state.network.getViewPosition(), scale: state.network.getScale() } : null;
+      refreshGraphHubs(graph);
       els.summary.textContent = 'Preparing ' + graph.nodes.length.toLocaleString() + ' nodes | ' + graph.edges.length.toLocaleString() + ' edges';
       els.graphStats.textContent = 'Building graph canvas...';
-      const nodes = graph.nodes.map((node) => nodeView(node));
-      const edges = graph.edges.map((edge) => edgeView(edge));
+      const nodes = graph.nodes.map((node) => ({ ...nodeView(node), ...nodeFocusStyle(node), ...(previousPositions[node.id] || {}) }));
+      const edges = graph.edges.map((edge) => ({ ...edgeView(edge), ...edgeFocusStyle(edge) }));
       state.nodeData = new vis.DataSet(nodes);
       state.edgeData = new vis.DataSet(edges);
       if (state.network) { state.network.destroy(); }
@@ -540,16 +591,16 @@ export function getGraphScript(): string {
       els.summary.textContent = graphSummaryText(graph);
       renderGraphInsight(graph);
       state.network.once('afterDrawing', () => {
-        fitNetwork();
+        if (previousViewport && !restoreTarget) { state.network.moveTo({ ...previousViewport, animation: false }); }
+        else { fitNetwork(); }
         renderMiniMap();
         renderClusterOverlay(true);
         updateGraphStats();
+        graphRenderComplete();
       });
       if (state.motion) { state.network.stabilize(stabilizationIterations()); }
       else { state.network.stopSimulation(); }
       updateGraphStats();
-      updateFocusStyles();
-      updateLimitDownButton();
     }
 
     function applyInitialGraph(seed) {
@@ -600,7 +651,7 @@ export function getGraphScript(): string {
     }
 
     function findNode(id) {
-      return state.graph.nodes.find((node) => node.id === id);
+      return state.graph.byId?.get(id);
     }
 
     function fitNetwork() {
@@ -741,6 +792,7 @@ export function getGraphScript(): string {
     updateLimitDownButton();
     updateIndexFreshness();
     syncGraphControls();
+    wireGraphUx();
     vscode.postMessage({ type: 'ready' });
   `;
 }

@@ -14,6 +14,14 @@ export interface CodegraphFileResult {
   symbols?: number;
 }
 
+export function getFilePage(files: CodegraphFileResult[], requestedPage = 1, pageSize = 25) {
+  const size = [10, 25, 50].includes(pageSize) ? pageSize : 25;
+  const lastPage = Math.max(1, Math.ceil(files.length / size));
+  const page = Number.isFinite(requestedPage) ? Math.min(lastPage, Math.max(1, Math.floor(requestedPage))) : 1;
+  const start = (page - 1) * size;
+  return { files: files.slice(start, start + size), page, total: files.length };
+}
+
 export interface CodegraphRelatedResult {
   name: string;
   kind?: string;

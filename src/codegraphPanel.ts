@@ -4,6 +4,7 @@ import {
   CodegraphRelatedResult,
   CodegraphSearchResult,
   CodegraphWorkspace,
+  clearCodegraphCache,
   getCodegraphCallees,
   getCodegraphCallers,
   getCodegraphImpact,
@@ -14,7 +15,11 @@ import {
   CodegraphSearchMode,
 } from "./codegraphCli";
 import { getDashboardHtml } from "./dashboardHtml";
-import { CodegraphGraphPanel, GraphSeed } from "./codegraphGraphPanel";
+import type { GraphSeed } from "./codegraphGraphPanel";
+import { SearchOptions } from "./searchOptions";
+import { getSearchActiveFile } from "./searchContext";
+import { readGraphSourcePreview } from "./graphSourcePreview";
+import { getFilePage } from "./codegraphResults";
 
 export interface DashboardSearchResults {
   query: string;
@@ -28,15 +33,18 @@ interface DashboardState {
   workspaceName?: string;
   workspacePath?: string;
   status?: unknown;
-  files: CodegraphFileResult[];
   error?: string;
+  activeFile?: string;
 }
 
 type DashboardMessage =
   | { type: "ready" }
-  | { type: "search"; query?: string; kind?: string; mode?: CodegraphSearchMode; limit?: number; depth?: number; requestId?: number }
+  | { type: "search"; query?: string; kind?: string; mode?: CodegraphSearchMode; limit?: number; depth?: number; requestId?: number; scope?: SearchOptions["scope"]; include?: string; exclude?: string }
+  | { type: "cancelSearch" }
+  | { type: "previewSource"; file?: string; line?: number; key?: string; requestId?: number }
   | { type: "relationshipSummary"; symbol?: string; cacheKey?: string; limit?: number; depth?: number }
-  | { type: "loadFiles"; filter?: string; pattern?: string; requestId?: number }
+  | { type: "loadFiles"; filter?: string; pattern?: string; requestId?: number; page?: number; pageSize?: number }
+  | { type: "releaseFiles" }
   | { type: "copyText"; text?: string; label?: string }
   | { type: "copySetupPrompt" }
   | { type: "openSetupGuide" }
@@ -49,19 +57,31 @@ type DashboardMessage =
 
 export class CodegraphDashboardPanel {
   private static current: CodegraphDashboardPanel | undefined;
-  private state: DashboardState = { active: false, files: [] };
+  private state: DashboardState = { active: false };
+  private fileList?: { filter: string; pattern: string; files: CodegraphFileResult[] };
   private workspace: CodegraphWorkspace | undefined;
   private searchRequestId = 0;
   private filesRequestId = 0;
   private relatedRequestId = 0;
+  private loadGeneration = 0;
+  private suspended = false;
+  private readonly disposables: vscode.Disposable[] = [];
+  private searchController: AbortController | undefined;
+  private filesController: AbortController | undefined;
+  private relatedController: AbortController | undefined;
+  private summaryController: AbortController | undefined;
+  private activeFile: string | undefined;
+  private previewGeneration = 0;
 
   static open(
     context: vscode.ExtensionContext,
     workspace: CodegraphWorkspace | undefined,
     onSearchResults?: (search: DashboardSearchResults) => void,
   ): CodegraphDashboardPanel {
+    const activeFile = workspace ? getSearchActiveFile(workspace.folder.uri.fsPath) : undefined;
     if (CodegraphDashboardPanel.current) {
       CodegraphDashboardPanel.current.panel.reveal(vscode.ViewColumn.One);
+      CodegraphDashboardPanel.current.activeFile = activeFile ?? CodegraphDashboardPanel.current.activeFile;
       CodegraphDashboardPanel.current.onSearchResults = onSearchResults;
       void CodegraphDashboardPanel.current.load(workspace);
       return CodegraphDashboardPanel.current;
@@ -73,10 +93,11 @@ export class CodegraphDashboardPanel {
       vscode.ViewColumn.One,
       {
         enableScripts: true,
-        retainContextWhenHidden: true,
+        retainContextWhenHidden: false,
       },
     );
     CodegraphDashboardPanel.current = new CodegraphDashboardPanel(context, panel, onSearchResults);
+    CodegraphDashboardPanel.current.activeFile = activeFile;
     void CodegraphDashboardPanel.current.load(workspace);
     return CodegraphDashboardPanel.current;
   }
@@ -88,19 +109,46 @@ export class CodegraphDashboardPanel {
   ) {
     this.panel.webview.html = getDashboardHtml(getNonce());
     this.panel.onDidDispose(() => {
+      this.suspend();
+      this.state = { active: false };
+      this.workspace = undefined;
+      this.onSearchResults = undefined;
       CodegraphDashboardPanel.current = undefined;
-    }, null, this.context.subscriptions);
+      for (const disposable of this.disposables.splice(0)) {
+        disposable.dispose();
+      }
+    }, null, this.disposables);
     this.panel.webview.onDidReceiveMessage((message: DashboardMessage) => {
       void this.handleMessage(message);
-    }, null, this.context.subscriptions);
+    }, null, this.disposables);
+    this.panel.onDidChangeViewState(({ webviewPanel }) => {
+      if (webviewPanel.visible) {
+        if (this.suspended) {
+          this.suspended = false;
+          void this.load(this.workspace);
+        }
+      } else {
+        this.suspend();
+      }
+    }, null, this.disposables);
+    vscode.window.onDidChangeActiveTextEditor(() => {
+      if (this.state.workspacePath) {
+        const activeFile = getSearchActiveFile(this.state.workspacePath, this.activeFile);
+        if (activeFile === this.activeFile) { return; }
+        this.activeFile = activeFile;
+        this.state.activeFile = this.activeFile;
+        if (!this.suspended) { this.postState(); }
+      }
+    }, null, this.disposables);
   }
 
   private async load(workspace: CodegraphWorkspace | undefined): Promise<void> {
+    const generation = ++this.loadGeneration;
+    this.releaseFiles();
     this.workspace = workspace;
     if (!workspace) {
       this.state = {
         active: false,
-        files: [],
         error: "No .codegraph directory found in this workspace.",
       };
       this.postState();
@@ -111,23 +159,27 @@ export class CodegraphDashboardPanel {
       active: true,
       workspaceName: workspace.folder.name,
       workspacePath: workspace.folder.uri.fsPath,
-      files: [],
+      activeFile: this.activeFile,
     };
     this.postState();
 
     try {
-      const [status, files] = await Promise.all([
-        getCodegraphStatus(workspace.folder.uri.fsPath),
-        listCodegraphFiles(workspace.folder.uri.fsPath),
-      ]);
+      const status = await getCodegraphStatus(workspace.folder.uri.fsPath);
+      if (generation !== this.loadGeneration || this.suspended) {
+        return;
+      }
       this.state = {
         active: true,
         workspaceName: workspace.folder.name,
         workspacePath: workspace.folder.uri.fsPath,
+        activeFile: this.activeFile,
         status,
-        files,
       };
     } catch (error) {
+      if (generation !== this.loadGeneration || this.suspended) {
+        return;
+      }
+      this.releaseFiles();
       this.state = {
         ...this.state,
         active: false,
@@ -139,6 +191,21 @@ export class CodegraphDashboardPanel {
   }
 
   private async handleMessage(message: DashboardMessage): Promise<void> {
+    if (this.suspended) { return; }
+    if (message.type === "cancelSearch") {
+      this.searchController?.abort(); this.searchRequestId += 1; return;
+    }
+    if (message.type === "previewSource" && message.file && this.state.workspacePath) {
+      const generation = ++this.previewGeneration;
+      const lifecycle = this.loadGeneration;
+      let text: string;
+      try { text = await readGraphSourcePreview(this.state.workspacePath, message.file, message.line); }
+      catch (error) { text = getErrorMessage(error); }
+      if (generation === this.previewGeneration && lifecycle === this.loadGeneration && !this.suspended) {
+        void this.panel.webview.postMessage({type:"sourcePreview", text, key:message.key, requestId:message.requestId});
+      }
+      return;
+    }
     if (message.type === "ready") {
       this.postState();
       return;
@@ -150,7 +217,12 @@ export class CodegraphDashboardPanel {
     }
 
     if (message.type === "loadFiles") {
-      await this.loadFiles(message.filter, message.pattern);
+      await this.loadFiles(message);
+      return;
+    }
+
+    if (message.type === "releaseFiles") {
+      this.releaseFiles();
       return;
     }
 
@@ -180,6 +252,7 @@ export class CodegraphDashboardPanel {
     }
 
     if (message.type === "openGraph") {
+      const { CodegraphGraphPanel } = await import("./codegraphGraphPanel");
       CodegraphGraphPanel.open(this.context, this.workspace, message);
       return;
     }
@@ -200,7 +273,7 @@ export class CodegraphDashboardPanel {
     }
 
     if (message.type === "related" && message.mode && message.symbol) {
-      await this.related(message.mode, message.symbol);
+      await this.related(message.mode, message.symbol, message.requestId);
     }
   }
 
@@ -210,15 +283,21 @@ export class CodegraphDashboardPanel {
       return;
     }
 
-    const requestId = ++this.searchRequestId;
+    this.searchController?.abort();
+    const controller = this.searchController = new AbortController();
+    const generation = ++this.searchRequestId;
+    const requestId = message.requestId ?? generation;
     this.panel.webview.postMessage({ type: "loading", target: "search", requestId, message: `Searching "${query}"...` });
 
     try {
-      const limit = normalizePositiveNumber(message.limit, vscode.workspace.getConfiguration("codegraph").get<number>("searchLimit") ?? 20);
-      const depth = normalizePositiveNumber(message.depth, 2);
+      const limit = Math.min(100, normalizePositiveNumber(message.limit, vscode.workspace.getConfiguration("codegraph").get<number>("searchLimit") ?? 20));
+      const depth = Math.min(5, normalizePositiveNumber(message.depth, 2));
       const mode = message.mode ?? "symbols";
-      const results = await searchCodegraphIndex(this.state.workspacePath, query, mode, limit, message.kind, depth);
-      if (requestId !== this.searchRequestId) {
+      const results = await searchCodegraphIndex(this.state.workspacePath, query, mode, limit, message.kind, depth, {
+        signal:controller.signal, activeFile:this.activeFile, scope:message.scope,
+        include:message.include?.slice(0,512), exclude:message.exclude?.slice(0,512),
+      });
+      if (generation !== this.searchRequestId || controller.signal.aborted || this.suspended) {
         return;
       }
 
@@ -228,9 +307,10 @@ export class CodegraphDashboardPanel {
         results,
         commandPreview: dashboardCommandPreview(this.state.workspacePath, query, mode, message.kind, limit, depth),
       });
-      this.panel.webview.postMessage({ type: "searchResults", results, requestId });
+      this.panel.webview.postMessage({ type: "searchResults", results, requestId, query, mode,
+        notice: mode === "text" ? "Indexed files only · files over 1.5 MB are skipped" : mode === "files" ? "Indexed files only" : "Ranked from up to 200 indexed candidates · narrow the name if needed" });
     } catch (error) {
-      if (requestId !== this.searchRequestId) {
+      if (generation !== this.searchRequestId || controller.signal.aborted || this.suspended) {
         return;
       }
 
@@ -243,24 +323,38 @@ export class CodegraphDashboardPanel {
     }
   }
 
-  private async loadFiles(filter: string | undefined, pattern: string | undefined): Promise<void> {
-    if (!this.state.workspacePath) {
+  private releaseFiles(): void {
+    this.filesController?.abort();
+    this.filesController = undefined;
+    this.filesRequestId++;
+    this.fileList = undefined;
+  }
+
+  private async loadFiles(message: Extract<DashboardMessage, { type: "loadFiles" }>): Promise<void> {
+    if (!this.state.active || !this.state.workspacePath) {
       return;
     }
 
-    const requestId = ++this.filesRequestId;
-    this.panel.webview.postMessage({ type: "loading", target: "files", requestId, message: "Loading files from Codegraph..." });
-
+    const filter = message.filter?.trim() ?? "";
+    const pattern = message.pattern?.trim() ?? "";
+    if (filter !== this.fileList?.filter || pattern !== this.fileList?.pattern) {
+      this.releaseFiles();
+    }
+    const generation = ++this.filesRequestId;
+    const requestId = message.requestId ?? generation;
     try {
-      const files = await listCodegraphFiles(this.state.workspacePath, filter?.trim(), pattern?.trim());
-      if (requestId !== this.filesRequestId) {
-        return;
+      if (!this.fileList) {
+        const controller = this.filesController = new AbortController();
+        const files = await listCodegraphFiles(this.state.workspacePath, filter, pattern, controller.signal);
+        if (generation !== this.filesRequestId || this.suspended) { return; }
+        this.fileList = { filter, pattern, files };
       }
-
-      this.state = { ...this.state, files, error: undefined };
-      this.panel.webview.postMessage({ type: "filesResults", files, requestId });
+      const page = getFilePage(this.fileList.files, message.page, message.pageSize);
+      this.panel.webview.postMessage({
+        type: "filesResults", ...page, requestId,
+      });
     } catch (error) {
-      if (requestId !== this.filesRequestId) {
+      if (generation !== this.filesRequestId || this.suspended) {
         return;
       }
 
@@ -319,28 +413,27 @@ export class CodegraphDashboardPanel {
     editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
   }
 
-  private async related(mode: "callers" | "callees" | "impact", symbol: string): Promise<void> {
+  private async related(mode: "callers" | "callees" | "impact", symbol: string, clientRequestId?: number): Promise<void> {
     if (!this.state.workspacePath) {
       return;
     }
 
-    const requestId = ++this.relatedRequestId;
+    this.relatedController?.abort();
+    const controller = this.relatedController = new AbortController();
+    const generation = ++this.relatedRequestId;
+    const requestId = clientRequestId ?? generation;
     this.panel.webview.postMessage({ type: "loading", target: "related", requestId, message: `Loading ${mode} for "${symbol}"...` });
 
     try {
       const limit = vscode.workspace.getConfiguration("codegraph").get<number>("searchLimit") ?? 20;
-      const results = mode === "callers"
-        ? await getCodegraphCallers(this.state.workspacePath, symbol, limit)
-        : mode === "callees"
-          ? await getCodegraphCallees(this.state.workspacePath, symbol, limit)
-          : await getCodegraphImpact(this.state.workspacePath, symbol, 2);
-      if (requestId !== this.relatedRequestId) {
+      const results = await searchCodegraphIndex(this.state.workspacePath, symbol, mode, limit, undefined, 2, {signal:controller.signal});
+      if (generation !== this.relatedRequestId || controller.signal.aborted || this.suspended) {
         return;
       }
 
       this.panel.webview.postMessage({ type: "relatedResults", mode, symbol, results, requestId });
     } catch (error) {
-      if (requestId !== this.relatedRequestId) {
+      if (generation !== this.relatedRequestId || controller.signal.aborted || this.suspended) {
         return;
       }
 
@@ -365,14 +458,17 @@ export class CodegraphDashboardPanel {
     if (!query || !this.state.workspacePath) {
       return;
     }
+    this.summaryController?.abort();
+    const controller = this.summaryController = new AbortController();
 
     const limit = normalizePositiveNumber(limitValue, 5);
     const depth = normalizePositiveNumber(depthValue, 2);
     const [callers, callees, impact] = await Promise.all([
-      summarizeRelated(() => getCodegraphCallers(this.state.workspacePath ?? "", query, limit), limit),
-      summarizeRelated(() => getCodegraphCallees(this.state.workspacePath ?? "", query, limit), limit),
-      summarizeRelated(() => getCodegraphImpact(this.state.workspacePath ?? "", query, depth), limit),
+      summarizeRelated(() => searchCodegraphIndex(this.state.workspacePath ?? "", query, "callers", limit, undefined, depth, {signal:controller.signal}), limit),
+      summarizeRelated(() => searchCodegraphIndex(this.state.workspacePath ?? "", query, "callees", limit, undefined, depth, {signal:controller.signal}), limit),
+      summarizeRelated(() => searchCodegraphIndex(this.state.workspacePath ?? "", query, "impact", limit, undefined, depth, {signal:controller.signal}), limit),
     ]);
+    if (controller.signal.aborted || this.suspended) { return; }
 
     this.panel.webview.postMessage({
       type: "relationshipSummary",
@@ -385,7 +481,25 @@ export class CodegraphDashboardPanel {
   }
 
   private postState(): void {
-    this.panel.webview.postMessage({ type: "state", ...this.state });
+    this.panel.webview.postMessage({ type: "state", ...this.state, workspaceGeneration: this.loadGeneration });
+  }
+
+  private suspend(): void {
+    if (this.suspended) {
+      return;
+    }
+    this.suspended = true;
+    this.searchController?.abort(); this.releaseFiles(); this.relatedController?.abort(); this.summaryController?.abort();
+    this.previewGeneration += 1;
+    this.loadGeneration += 1;
+    this.searchRequestId += 1;
+    this.relatedRequestId += 1;
+    clearCodegraphCache();
+    this.state = {
+      active: false,
+      workspaceName: this.state.workspaceName,
+      workspacePath: this.state.workspacePath,
+    };
   }
 }
 

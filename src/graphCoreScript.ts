@@ -3,9 +3,12 @@ export function getGraphCoreScript(): string {
     function wireNetworkEvents() {
       state.network.on('selectNode', (params) => {
         const node = findNode(params.nodes[0]);
-        if (node) { selectNode(node); }
+        if (node) { checkpoint(); selectNode(node); }
       });
-      state.network.on('deselectNode', () => {
+      state.network.on('selectEdge', (params) => { selectEdgeDetails(params.edges[0]); });
+      state.network.on('deselectNode', (params) => {
+        // vis emits deselectNode immediately before selectNode on a replacement click.
+        if (params.nodes.length && !state.focusOnly) { return; }
         resetSelection();
         updateFocusButton();
         updateFocusStyles();
@@ -23,16 +26,19 @@ export function getGraphCoreScript(): string {
       });
       state.network.on('blurNode', hideHoverTip);
       state.network.on('dragEnd', () => {
+        persistView();
         renderMiniMap();
         scheduleClusterOverlayRender(true);
         updateGraphStats();
       });
       state.network.on('animationFinished', () => {
+        persistView();
         renderMiniMap();
         renderClusterOverlay(true);
         updateGraphStats();
       });
       state.network.on('zoom', () => {
+        persistView();
         scheduleClusterOverlayRender();
         updateGraphStats();
       });
@@ -179,6 +185,7 @@ export function getGraphCoreScript(): string {
       updateFocusStyles();
       renderMiniMap();
       renderClusterOverlay();
+      persistView();
     }
 
     function smoothOptions() {
@@ -197,6 +204,7 @@ export function getGraphCoreScript(): string {
       const limit = Number(els.limit.value) || 80;
       const addNode = (id, label, type, raw, level) => {
         if (!byId.has(id)) {
+          if (nodes.length >= MAX_GRAPH_NODES - 1 && type !== 'more') { return undefined; }
           const node = { id, label, type, raw, level: level || 0 };
           byId.set(id, node);
           nodes.push(node);
@@ -204,7 +212,8 @@ export function getGraphCoreScript(): string {
         return byId.get(id);
       };
       const addEdge = (from, to, relation, directed, secondary) => {
-        const key = from.id + '->' + to.id;
+        if (!from || !to) { return; }
+        const key = from.id + '->' + to.id + ':' + (relation || '');
         if (!edgeKeys.has(key)) {
           edgeKeys.add(key);
           edges.push({ id: 'edge:' + edges.length, from: from.id, to: to.id, relation: relation || '', directed: Boolean(directed), secondary: Boolean(secondary) });
@@ -215,27 +224,29 @@ export function getGraphCoreScript(): string {
         const files = state.files || [];
         const rendered = files.slice(0, limit);
         rendered.forEach((file) => addFilePath(root, file, addNode, addEdge));
-        addOmittedNode(root, files.length - rendered.length, 'files', addNode, addEdge, 1);
-        return { nodes, edges, total: files.length, rendered: rendered.length, omitted: Math.max(files.length - rendered.length, 0) };
+        const shown = nodes.filter((node) => node.type === 'file').length;
+        addOmittedNode(root, files.length - shown, 'files', addNode, addEdge, 1);
+        return { byId, nodes, edges, total: files.length, rendered: shown, omitted: Math.max(files.length - shown, 0) };
       }
       if (els.mode.value === 'files') {
-        return buildSearchFileGraph(addNode, addEdge, nodes, edges, limit);
+        return { byId, ...buildSearchFileGraph(addNode, addEdge, nodes, edges, limit) };
       }
       if (els.mode.value === 'callers' || els.mode.value === 'callees' || els.mode.value === 'impact') {
-        return buildRelationshipGraph(addNode, addEdge, nodes, edges, limit);
+        return { byId, ...buildRelationshipGraph(addNode, addEdge, nodes, edges, limit) };
       }
       const root = addNode('root:search', els.query.value.trim() || 'Search', 'root', { mode: els.mode.value }, 0);
       const results = state.results || [];
       const rendered = results.slice(0, limit);
       rendered.forEach((item) => {
         const matchType = els.mode.value === 'text' || item.kind === 'text' ? 'match' : 'symbol';
-        const symbol = addNode(matchType + ':' + (item.name || item.file) + ':' + (item.line || '') + ':' + (item.column || ''), item.name || item.file, matchType, item, 1);
+        const symbol = addNode(symbolNodeId(item, matchType), item.name || item.file, matchType, item, 1);
         const file = addNode('file:' + (item.file || item.path), basename(item.file || item.path), 'file', item, 2);
-        addEdge(root, symbol);
-        addEdge(symbol, file);
+        addEdge(root, symbol, 'search result', false, true);
+        addEdge(symbol, file, 'defined in', false, true);
       });
-      addOmittedNode(root, results.length - rendered.length, 'results', addNode, addEdge, 1);
-      return { nodes, edges, total: results.length, rendered: rendered.length, omitted: Math.max(results.length - rendered.length, 0) };
+      const shown = nodes.filter((node) => node.type === 'symbol' || node.type === 'match').length;
+      addOmittedNode(root, results.length - shown, 'results', addNode, addEdge, 1);
+      return { byId, nodes, edges, total: results.length, rendered: shown, omitted: Math.max(results.length - shown, 0) };
     }
 
     function buildSearchFileGraph(addNode, addEdge, nodes, edges, limit) {
@@ -243,8 +254,9 @@ export function getGraphCoreScript(): string {
       const results = state.results || [];
       const rendered = results.slice(0, limit);
       rendered.forEach((item) => addFilePath(root, { path: item.file || item.path, language: item.language, symbols: item.symbols, ...item }, addNode, addEdge));
-      addOmittedNode(root, results.length - rendered.length, 'files', addNode, addEdge, 1);
-      return { nodes, edges, total: results.length, rendered: rendered.length, omitted: Math.max(results.length - rendered.length, 0) };
+      const shown = nodes.filter((node) => node.type === 'file').length;
+      addOmittedNode(root, results.length - shown, 'files', addNode, addEdge, 1);
+      return { nodes, edges, total: results.length, rendered: shown, omitted: Math.max(results.length - shown, 0) };
     }
 
     function buildRelationshipGraph(addNode, addEdge, nodes, edges, limit) {
@@ -254,7 +266,7 @@ export function getGraphCoreScript(): string {
       const results = state.results || [];
       const rendered = results.slice(0, limit);
       rendered.forEach((item) => {
-        const symbol = addNode('symbol:' + mode + ':' + (item.name || item.file) + ':' + (item.line || ''), item.name || item.file, 'symbol', item, 1);
+        const symbol = addNode(symbolNodeId(item), item.name || item.file, 'symbol', item, 1);
         const file = addNode('file:' + (item.file || item.path), basename(item.file || item.path), 'file', { ...item, secondary: true }, 2);
         if (mode === 'callers') {
           addEdge(symbol, root, mode, true);
@@ -263,8 +275,9 @@ export function getGraphCoreScript(): string {
         }
         addEdge(symbol, file, 'defined in', false, true);
       });
-      addOmittedNode(root, results.length - rendered.length, mode, addNode, addEdge, 1);
-      return { nodes, edges, total: results.length, rendered: rendered.length, omitted: Math.max(results.length - rendered.length, 0) };
+      const shown = nodes.filter((node) => node.type === 'symbol').length;
+      addOmittedNode(root, results.length - shown, mode, addNode, addEdge, 1);
+      return { nodes, edges, total: results.length, rendered: shown, omitted: Math.max(results.length - shown, 0) };
     }
 
     function addOmittedNode(parent, count, scope, addNode, addEdge, level) {
@@ -285,11 +298,11 @@ export function getGraphCoreScript(): string {
       parts.slice(0, -1).forEach((part, index) => {
         const path = parts.slice(0, index + 1).join('/');
         const dir = addNode('dir:' + path, part, 'directory', { path }, index + 1);
-        addEdge(parent, dir);
+        addEdge(parent, dir, 'contains', false, true);
         parent = dir;
       });
       const fileNode = addNode('file:' + file.path, parts[parts.length - 1] || file.path, 'file', file, parts.length);
-      addEdge(parent, fileNode);
+      addEdge(parent, fileNode, 'contains', false, true);
     }
 
     function nodeView(node) {
@@ -305,6 +318,7 @@ export function getGraphCoreScript(): string {
         level: node.level,
         mass: secondary ? 0.7 : node.type === 'root' ? 4.2 : node.type === 'directory' ? 2.4 : node.type === 'more' ? 0.9 : 1.3,
         size: hub && node.type !== 'root' ? baseSize + 3 : baseSize,
+        ...(node.position || {}),
         color: secondary ? secondaryColors(colors) : colors,
         font: { color: state.theme.foreground, size: labelSize(), strokeColor: state.theme.background, strokeWidth: 5 },
         rawNode: node
@@ -316,7 +330,8 @@ export function getGraphCoreScript(): string {
         id: edge.id,
         from: edge.from,
         to: edge.to,
-        title: edge.relation || '',
+        title: relationLabel(edge.relation),
+        dashes: !edge.directed,
         arrows: { to: { enabled: Boolean(edge.directed), scaleFactor: 0.7 } },
         color: { color: state.theme.edge },
         width: edge.secondary ? 0.7 : edge.directed ? 1.35 : 1.1
@@ -344,15 +359,19 @@ export function getGraphCoreScript(): string {
       return { background: flowColor || state.theme.file, border: state.theme.flowCyan, highlight: { background: flowColor || state.theme.file, border: state.theme.flowCyan } };
     }
 
-    function selectNode(node) {
+    function selectNode(node, graphChanged = false) {
       if (!node) { return; }
-      setDetailsOpen(true);
+      if (!state.detailsOpen) { setDetailsOpen(true); }
+      const previous = state.selectedId && !graphChanged ? { nodes: state.focusIds, edges: state.focusEdges } : null;
       state.selectedId = node.id;
       computeFocus(node);
       showDetails(node);
-      updateFocusStyles();
+      updateFocusStyles(previous);
       renderMiniMap();
       state.network.focus(node.id, { scale: Math.max(0.92, state.network.getScale()), animation: animationOptions(360) });
+      requestNodePreview(node);
+      renderNodeList();
+      persistView();
     }
 
     function computeFocus(node) {
@@ -367,33 +386,36 @@ export function getGraphCoreScript(): string {
       });
     }
 
-    function updateFocusStyles() {
-      if (!state.nodeData || !state.edgeData) { return; }
+    function nodeFocusStyle(node) {
       const selected = Boolean(state.selectedId);
-      const nodeUpdates = state.graph.nodes.map((node) => {
-        const focused = state.focusIds.has(node.id);
-        const hidden = isNodeHiddenByCluster(node) || (state.focusOnly && selected && !focused);
-        const colors = nodeColors(node);
-        return {
-          id: node.id,
-          hidden,
-          label: shouldHideLabel(node, focused) ? '' : trimLabel(node.label, 32),
-          color: focused || !selected ? colors : mutedColors(),
-          opacity: focused || !selected ? 1 : 0.48
-        };
-      });
-      const edgeUpdates = state.graph.edges.map((edge) => {
-        const focused = state.focusEdges.has(edge.id);
-        const hidden = isEdgeHiddenByCluster(edge) || (state.focusOnly && selected && !focused);
-        return {
-          id: edge.id,
-          hidden,
-          color: { color: focused ? state.theme.focus : selected ? state.theme.mutedEdge : state.theme.edge },
-          width: focused ? 2.4 : 1.1
-        };
-      });
-      state.nodeData.update(nodeUpdates);
-      state.edgeData.update(edgeUpdates);
+      const focused = state.focusIds.has(node.id);
+      return {
+        id: node.id,
+        hidden: isNodeHiddenByCluster(node) || (state.focusOnly && selected && !focused),
+        label: shouldHideLabel(node, focused) ? '' : trimLabel(node.label, 32),
+        color: focused || !selected ? nodeColors(node) : mutedColors(),
+        opacity: focused || !selected ? 1 : 0.48
+      };
+    }
+
+    function edgeFocusStyle(edge) {
+      const selected = Boolean(state.selectedId);
+      const focused = state.focusEdges.has(edge.id);
+      return {
+        id: edge.id,
+        hidden: isEdgeHiddenByCluster(edge) || (state.focusOnly && selected && !focused),
+        color: { color: focused ? state.theme.focus : selected ? state.theme.mutedEdge : state.theme.edge },
+        width: focused ? 2.4 : 1.1,
+        label: focused ? relationLabel(edge.relation) : ''
+      };
+    }
+
+    function updateFocusStyles(previous) {
+      if (!state.nodeData || !state.edgeData) { return; }
+      const nodes = previous ? state.graph.nodes.filter(n => previous.nodes.has(n.id) || state.focusIds.has(n.id)) : state.graph.nodes;
+      const edges = previous ? state.graph.edges.filter(e => previous.edges.has(e.id) || state.focusEdges.has(e.id)) : state.graph.edges;
+      if (nodes.length) { state.nodeData.update(nodes.map(nodeFocusStyle)); }
+      if (edges.length) { state.edgeData.update(edges.map(edgeFocusStyle)); }
       renderClusterOverlay();
       renderGraphInsight(state.graph);
       updateGraphStats();

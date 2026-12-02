@@ -56,7 +56,14 @@ export function getGraphInteractionScript(): string {
     function showDetails(node, neighborPage) {
       const raw = node.raw || {};
       const location = raw.omitted ? raw.description || 'Hidden by graph limit.' : raw.file ? raw.file + (raw.line ? ':' + raw.line : '') : raw.path || '-';
-      const allNeighbors = connectedNodes(node);
+      const directory = els.source.value === 'files' && (node.type === 'root' || node.type === 'directory');
+      let listing = state.graph.directoryListing;
+      if (!directory || !listing || listing.nodeId !== node.id) {
+        const items = connectedNodes(node);
+        listing = { nodeId: node.id, items, virtualCount: items.reduce((n, item) => n + (item.raw?.virtual ? 1 : 0), 0) };
+        state.graph.directoryListing = directory ? listing : null;
+      }
+      const allNeighbors = listing.items;
       const pageSize = 6;
       const page = Math.max(0, Math.min(neighborPage || 0, Math.max(Math.ceil(allNeighbors.length / pageSize) - 1, 0)));
       const neighbors = allNeighbors.slice(page * pageSize, page * pageSize + pageSize);
@@ -75,27 +82,28 @@ export function getGraphInteractionScript(): string {
         meta.splice(3, 0, ['Hidden', raw.count.toLocaleString() + ' ' + raw.scope]);
       }
       const currentLimit = Number(els.limit.value) || 80;
-      const canStepLimit = raw.omitted && nextLimitValue(currentLimit) > currentLimit;
+      const canStepLimit = raw.omitted && currentLimit < MAX_GRAPH_ITEMS;
       const canStepDown = previousLimitValue(currentLimit) < currentLimit;
       const clusterActive = Boolean(state.activeClusterKey);
       const nodeClusterKey = !clusterActive && node.type === 'directory' ? clusterKeyForNode(node) : '';
       const nodeClusterLabel = nodeClusterKey ? clusterLabel(nodeClusterKey) : '';
       const renderedNode = Boolean(findNode(node.id));
-      const hiddenNeighborCount = allNeighbors.filter((item) => item.raw && item.raw.virtual).length;
+      const hiddenNeighborCount = listing.virtualCount;
       const neighborCountLabel = (page * pageSize + 1).toLocaleString() + '-' + Math.min((page + 1) * pageSize, allNeighbors.length).toLocaleString() + ' / ' + allNeighbors.length.toLocaleString() + (hiddenNeighborCount ? ' | ' + hiddenNeighborCount.toLocaleString() + ' not rendered' : '');
       els.details.innerHTML = '<div class="detail-head ' + escapeHtml(node.type) + '"><div class="node-orb"></div><div><h2>' + escapeHtml(node.label) + '</h2><div class="detail-kind">' + escapeHtml(node.type) + ' | ' + escapeHtml(raw.kind || raw.language || 'node') + '</div></div></div>' +
         (clusterActive ? '<div class="cluster-return"><div><strong>Cluster only</strong><span>' + escapeHtml(state.activeClusterLabel || clusterLabel(state.activeClusterKey)) + '</span></div><div class="cluster-return-actions"><button class="ghost" id="showClusterList" type="button">Group list</button><button class="ghost" id="showFullGraph" type="button">Show full graph</button></div></div>' : '') +
-        '<p class="detail-insight">' + escapeHtml(selectedInsight) + '</p>' +
+        '<p class="source-location">' + escapeHtml(location) + '</p>' +
+        (canOpenNode(node) ? '<pre id="sourcePreview" class="source-preview" aria-label="Source preview">Loading source preview…</pre>' : '') +
         '<div class="detail-primary-actions">' +
         (canOpenNode(node) ? '<button class="primary-action" id="openSource" type="button">' + webviewIcon('external', 'graph-icon') + '<span>Open</span></button>' : '') +
         '<button class="ghost" id="copyNodeLocation" type="button">' + webviewIcon('copy', 'graph-icon') + '<span>Copy location</span></button>' +
         (renderedNode ? '<button class="ghost" id="centerNode" type="button">' + webviewIcon('fit', 'graph-icon') + '<span>Center</span></button>' : '') +
         '</div>' +
-        '<table class="detail-table"><tbody>' + meta.map((item) => '<tr><th>' + escapeHtml(item[0]) + '</th><td>' + escapeHtml(item[1]) + '</td></tr>').join('') + '</tbody></table>' +
+        '<details><summary>More about this node</summary><p class="detail-insight">' + escapeHtml(selectedInsight) + '</p><table class="detail-table"><tbody>' + meta.map((item) => '<tr><th>' + escapeHtml(item[0]) + '</th><td>' + escapeHtml(item[1]) + '</td></tr>').join('') + '</tbody></table></details>' +
         (relationRows.length ? '<div class="compact-section"><div class="section-title">Relations</div><table class="detail-table relation-table"><tbody>' + relationRows.map((item) => '<tr><th>' + escapeHtml(item.label) + '</th><td>' + escapeHtml(item.count) + '</td></tr>').join('') + '</tbody></table></div>' : '') +
         '<div class="detail-actions">' +
         (canStepDown ? '<button class="ghost group-action" id="showLess" type="button" title="Show fewer nodes" aria-label="Show fewer nodes">' + webviewIcon('minus', 'graph-icon') + '<span>Fewer</span></button>' : '') +
-        (raw.omitted ? '<button class="ghost group-action" id="showMore" type="button" title="' + escapeHtml(showMoreLabel(raw)) + '" aria-label="' + escapeHtml(showMoreLabel(raw)) + '" ' + (canStepLimit ? '' : 'disabled') + '>' + webviewIcon('plus', 'graph-icon') + '<span>More</span></button><button class="ghost group-action" id="showAll" type="button" title="Render all hidden items" aria-label="Render all hidden items">' + webviewIcon('spark', 'graph-icon') + '<span>All</span></button>' : '') +
+        (raw.omitted ? '<button class="ghost group-action" id="showMore" type="button" title="Load the next 20 items" ' + (canStepLimit ? '' : 'disabled') + '>Next 20 items</button>' : '') +
         (nodeClusterKey ? '<button class="ghost group-action" id="showOnlyGroup" type="button" title="Show only this group" aria-label="Show only this group">Group</button>' : '') +
         (expandable ? '<button class="ghost group-action" type="button" data-expand-mode="callers" title="Add callers" aria-label="Add callers">Callers</button><button class="ghost group-action" type="button" data-expand-mode="callees" title="Add callees" aria-label="Add callees">Callees</button><button class="ghost group-action" type="button" data-expand-mode="impact" title="Add impact" aria-label="Add impact">Impact</button><button class="ghost group-action" type="button" data-expand-mode="all" title="Add callers, callees, and impact" aria-label="Add all relationships">All relationships</button>' : '') +
         (renderedNode ? '<button class="ghost group-action" id="stabilizeNode" type="button" title="Stabilize graph layout" aria-label="Stabilize graph layout">' + webviewIcon('refresh', 'graph-icon') + '<span>Stabilize</span></button>' : '') + '</div>' +
@@ -105,8 +113,6 @@ export function getGraphInteractionScript(): string {
       if (showLessButton) { showLessButton.addEventListener('click', collapseGraphLimit); }
       const showMoreButton = document.getElementById('showMore');
       if (showMoreButton) { showMoreButton.addEventListener('click', () => expandGraphLimit(node)); }
-      const showAllButton = document.getElementById('showAll');
-      if (showAllButton) { showAllButton.addEventListener('click', () => expandGraphLimit(node, true)); }
       const openButton = document.getElementById('openSource');
       if (openButton) { openButton.addEventListener('click', () => openNode(node)); }
       const copyNodeLocationButton = document.getElementById('copyNodeLocation');
@@ -129,6 +135,11 @@ export function getGraphInteractionScript(): string {
       const nextNeighbors = document.getElementById('nextNeighbors');
       if (nextNeighbors) { nextNeighbors.addEventListener('click', () => showDetails(node, page + 1)); }
       els.details.querySelectorAll('[data-node-id]').forEach((neighbor) => {
+        neighbor.setAttribute('tabindex', '0');
+        neighbor.setAttribute('role', 'button');
+        neighbor.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); neighbor.click(); }
+        });
         neighbor.addEventListener('click', () => {
           const next = findNode(neighbor.dataset.nodeId) || neighbors[Number(neighbor.dataset.neighborIndex)];
           if (next) {
@@ -170,6 +181,11 @@ export function getGraphInteractionScript(): string {
       const nextClusterNodes = document.getElementById('nextClusterNodes');
       if (nextClusterNodes) { nextClusterNodes.addEventListener('click', () => showClusterDetails(page + 1)); }
       els.details.querySelectorAll('[data-node-id]').forEach((row) => {
+        row.setAttribute('tabindex', '0');
+        row.setAttribute('role', 'button');
+        row.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); row.click(); }
+        });
         row.addEventListener('click', () => {
           const next = findNode(row.dataset.nodeId);
           if (next) {
@@ -188,13 +204,14 @@ export function getGraphInteractionScript(): string {
     }
 
     function renderMiniMap() {
+      if (!state.miniMapOpen) { return; }
       if (!state.network || !state.graph.nodes.length) {
         els.miniMap.innerHTML = '';
         return;
       }
       const positions = state.network.getPositions();
       const visibleNodes = state.graph.nodes.filter((node) => positions[node.id] && !isNodeHiddenByCluster(node));
-      if (!visibleNodes.length) { return; }
+      if (!visibleNodes.length) { els.miniMap.innerHTML = ''; return; }
       const width = 170;
       const height = 108;
       els.miniMap.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
@@ -546,6 +563,7 @@ export function getGraphInteractionScript(): string {
         }
         const childPath = baseParts.concat(parts[0]).join('/');
         const id = 'dir:' + childPath;
+        if (children.has(id)) { return; }
         children.set(id, findNode(id) || { id, label: parts[0], type: 'directory', raw: { path: childPath, virtual: true }, level: baseParts.length + 1 });
       });
       return [...children.values()].sort((left, right) => nodeTypeRank(left) - nodeTypeRank(right) || left.label.localeCompare(right.label));
@@ -566,18 +584,32 @@ export function getGraphInteractionScript(): string {
       return String(raw.name || node.label || '').trim();
     }
 
-    function expandFromNode(node, mode) {
+    function expandFromNode(node, mode, restoring) {
       if (!canExpandNode(node)) { return; }
+      if (state.graph.nodes.length >= MAX_GRAPH_NODES - 2 || expansionSteps.length >= 12) {
+        document.getElementById('graphStatus').textContent = 'Exploration limit reached. Collapse an expansion or start a narrower search.';
+        if (restoring) { replayNextExpansion(); }
+        return;
+      }
       const query = expansionQueryFor(node);
+      if (query.length > 512 || node.id.length > 2048 || JSON.stringify(expansionSteps).length > 10000) {
+        document.getElementById('graphStatus').textContent = 'Exploration memory limit reached. Start a narrower search.';
+        if (restoring) { replayNextExpansion(); }
+        return;
+      }
       const graphMode = mode === 'callers' || mode === 'impact' ? mode : 'callees';
       const key = node.id + '|' + graphMode + '|' + query;
       if (state.expandedKeys.has(key)) {
         els.graphStats.textContent = graphMode + ' already added for ' + trimLabel(query, 34);
+        if (restoring) { replayNextExpansion(); }
         return;
       }
+      if (!restoring) { checkpoint(); }
+      expansionSteps.push({ sourceId: node.id, mode: graphMode, query });
       state.expandedKeys.add(key);
       els.graphStats.textContent = 'Expanding ' + graphMode + ' for ' + trimLabel(query, 42);
-      vscode.postMessage({ type: 'expandNode', query, mode: graphMode, sourceId: node.id, graphRequestId: state.activeGraphRequestId, limit: 12, depth: 2 });
+      vscode.postMessage({ type: 'expandNode', query, mode: graphMode, sourceId: node.id, graphRequestId: state.activeGraphRequestId, limit: 12, depth: Number(document.getElementById('relationDepth').value) || 1 });
+      persistView();
     }
 
     function expandAllFromNode(node) {
@@ -594,36 +626,43 @@ export function getGraphInteractionScript(): string {
       if (message.error) {
         els.graphStats.textContent = 'Expansion failed | ' + message.error;
         state.expandedKeys.delete(source.id + '|' + message.mode + '|' + message.query);
+        expansionSteps = expansionSteps.filter((step) => !(step.sourceId === source.id && step.mode === message.mode));
+        if (replaying) { replayNextExpansion(); }
+        else { persistView(); }
         return;
       }
       const results = message.results || [];
       const before = state.graph.nodes.length;
-      results.forEach((item) => mergeExpansionResult(source, item, message.mode));
-      refreshGraphDataSets();
-      selectNode(source);
+      const beforeEdges = state.graph.edges.length;
+      const anchor = state.network.getPositions([source.id])[source.id] || { x: 0, y: 0 };
+      results.forEach((item) => mergeExpansionResult(source, item, message.mode, anchor));
       const added = state.graph.nodes.length - before;
       state.expandedCount = (state.expandedCount || 0) + Math.max(added, 0);
       state.graph.expanded = state.expandedCount;
+      const changed = added > 0 || state.graph.edges.length !== beforeEdges;
+      if (changed) { refreshGraphDataSets(before, beforeEdges); }
+      selectNode(source, changed);
       els.summary.textContent = graphSummaryText(state.graph);
-      renderGraphInsight(state.graph);
       recordActivity('fresh', 'Expanded ' + message.mode + ' | +' + added.toLocaleString() + ' nodes');
       els.graphStats.textContent = 'Added ' + added.toLocaleString() + ' nodes from ' + message.mode + ' | ' + trimLabel(message.query, 36);
+      if (replaying) { replayNextExpansion(); }
+      else { persistView(); }
     }
 
-    function mergeExpansionResult(source, item, mode) {
+    function mergeExpansionResult(source, item, mode, anchor) {
       const symbol = ensureGraphNode(
         expansionSymbolId(mode, item),
         item.name || item.file || 'related',
         'symbol',
         { ...item, expanded: true },
-        Math.max(source.level + 1, 1)
+        Math.max(source.level + 1, 1), anchor
       );
       const file = ensureGraphNode(
         'file:' + (item.file || item.path),
         basename(item.file || item.path),
         'file',
         { ...item, secondary: true, expanded: true },
-        Math.max(source.level + 2, 2)
+        Math.max(source.level + 2, 2), anchor
       );
       if (mode === 'callers') {
         ensureGraphEdge(symbol, source, mode, true);
@@ -633,15 +672,20 @@ export function getGraphInteractionScript(): string {
       ensureGraphEdge(symbol, file, 'defined in', false, true);
     }
 
-    function ensureGraphNode(id, label, type, raw, level) {
+    function ensureGraphNode(id, label, type, raw, level, anchor) {
       const existing = findNode(id);
       if (existing) { return existing; }
-      const node = { id, label, type, raw, level: level || 0 };
+      if (state.graph.nodes.length >= MAX_GRAPH_NODES) { return undefined; }
+      const angle = state.graph.nodes.length * 2.4;
+      const node = { id, label, type, raw, level: level || 0,
+        position: { x: anchor.x + Math.cos(angle) * 120, y: anchor.y + Math.sin(angle) * 120 } };
       state.graph.nodes.push(node);
+      state.graph.byId.set(id, node);
       return node;
     }
 
     function ensureGraphEdge(from, to, relation, directed, secondary) {
+      if (!from || !to) { return; }
       if (state.graph.edges.some((edge) => edge.from === from.id && edge.to === to.id && edge.relation === (relation || ''))) { return; }
       state.graph.edges.push({
         id: 'edge:' + Date.now() + ':' + state.graph.edges.length,
@@ -654,18 +698,25 @@ export function getGraphInteractionScript(): string {
     }
 
     function expansionSymbolId(mode, item) {
-      return 'symbol:expanded:' + mode + ':' + (item.name || item.file || '') + ':' + (item.file || item.path || '') + ':' + (item.line || '');
+      return symbolNodeId(item);
     }
 
-    function refreshGraphDataSets() {
-      state.hubIds = new Set(topConnectedNodes(state.graph, 4).map((node) => node.id));
-      state.nodeData.update(state.graph.nodes.map((node) => nodeView(node)));
-      state.edgeData.update(state.graph.edges.map((edge) => edgeView(edge)));
-      els.summary.textContent = graphSummaryText(state.graph);
-      renderGraphInsight(state.graph);
-      updateFocusStyles();
-      renderMiniMap();
-      renderClusterOverlay();
+    function refreshGraphDataSets(firstNode, firstEdge) {
+      state.graph.directoryListing = null;
+      const oldHubs = state.hubIds;
+      refreshGraphHubs(state.graph);
+      const added = state.graph.nodes.slice(firstNode);
+      const updates = added.map(nodeView);
+      for (const id of new Set([...oldHubs, ...state.hubIds])) {
+        const node = findNode(id);
+        if (node && oldHubs.has(id) !== state.hubIds.has(id) && !added.includes(node)) {
+          updates.push({ id, size: nodeView(node).size });
+        }
+      }
+      if (updates.length) { state.nodeData.update(updates); }
+      added.forEach(node => { delete node.position; });
+      const edges = state.graph.edges.slice(firstEdge);
+      if (edges.length) { state.edgeData.update(edges.map(edgeView)); }
       if (state.motion) { state.network.stabilize(90); }
     }
   `;

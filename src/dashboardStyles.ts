@@ -3,6 +3,12 @@ import { getWebviewBaseStyles } from "./webviewDesign";
 export function getDashboardStyles(): string {
   return `
     ${getWebviewBaseStyles()}
+    mark { background: var(--vscode-editor-findMatchHighlightBackground, #806400); color: inherit; }
+    .file-group-heading { padding: 8px; font-weight: 650; overflow-wrap: anywhere; background: var(--vscode-sideBar-background); border-bottom: 1px solid var(--vscode-panel-border); }
+    .search-source-preview { max-height: 190px; overflow: auto; padding: 10px; font-family: var(--vscode-editor-font-family); font-size: 12px; background: var(--vscode-textCodeBlock-background); }
+    .search-notice { font-size: 12px; color: var(--vscode-descriptionForeground); padding: 6px 0; }
+    .group-by-file { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .group-by-file input { width: 16px; min-height: 16px; }
     body {
       margin: 0;
       color: var(--vscode-foreground);
@@ -96,7 +102,10 @@ export function getDashboardStyles(): string {
       clip: rect(0, 0, 0, 0);
       white-space: nowrap;
     }
-    .search-box { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr minmax(140px, auto) auto; gap: 6px; }
+    .search-box { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr minmax(140px, auto) auto auto; gap: 6px; }
+    .search-filter-options { grid-column: 1 / -1; }
+    .search-filter-options summary { cursor: pointer; padding: 4px 0; }
+    .search-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; padding: 8px 0; }
     .head-tools { display: grid; grid-template-columns: 1fr minmax(140px, 0.35fr) auto; gap: 8px; align-items: center; }
     .option-grid { grid-column: 1 / 2; display: grid; grid-template-columns: minmax(150px, 0.6fr) minmax(150px, 0.6fr) 88px 88px; gap: 6px; margin-top: 0; }
     .agent-copy-panel {

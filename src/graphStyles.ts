@@ -1,9 +1,11 @@
 import { getGraphDetailStyles } from "./graphDetailStyles";
 import { getWebviewBaseStyles } from "./webviewDesign";
+import { getGraphUxStyles } from "./graphUxStyles";
 
 export function getGraphStyles(): string {
   return `
     ${getWebviewBaseStyles()}
+    ${getGraphUxStyles()}
     body {
       margin: 0;
       color: var(--vscode-foreground);

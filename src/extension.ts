@@ -7,21 +7,17 @@ import {
   findCodegraphWorkspace,
   getCodegraphStatus,
   listCodegraphFiles,
-  preloadCodegraphWorkspace,
   queryCodegraph,
   resolveResultUri,
 } from "./codegraphCli";
 import { notifyCodegraphUpdate } from "./codegraphChangelog";
-import { CodegraphDashboardPanel } from "./codegraphPanel";
-import { CodegraphGraphPanel } from "./codegraphGraphPanel";
-import { CODEGRAPH_SKILL_TARGET_ROOTS, syncBundledCodegraphSkills } from "./codegraphSkills";
-import { CodegraphSidebarView } from "./codegraphSidebarView";
+import { LazyCodegraphSidebarView } from "./lazyCodegraphSidebarView";
 
 const CODEGRAPH_REPOSITORY_URL = "https://github.com/colbymchenry/codegraph";
 
 export function activate(context: vscode.ExtensionContext): void {
-  let sidebarView: CodegraphSidebarView;
-  sidebarView = new CodegraphSidebarView(
+  let sidebarView: LazyCodegraphSidebarView;
+  sidebarView = new LazyCodegraphSidebarView(
     context,
     () => openDashboard(context, sidebarView),
     () => openGraph(context),
@@ -45,27 +41,33 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("codegraph.copySetupPrompt", copyCodegraphSetupPrompt),
     vscode.commands.registerCommand("codegraph.openSetupGuide", openCodegraphSetupGuide),
     vscode.window.registerWebviewViewProvider("codegraph.actions", sidebarView, {
-      webviewOptions: { retainContextWhenHidden: true },
+      webviewOptions: { retainContextWhenHidden: false },
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(() => refreshStatus(true)),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      clearCodegraphCache();
+      sidebarView.refreshIfLoaded(false);
+      void refreshCodegraphAvailability(statusBarItem);
+    }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("codegraph.cliPath")) {
         clearCodegraphCache();
-        void refreshStatus(false);
+        sidebarView.refreshIfLoaded(false);
+        void refreshCodegraphAvailability(statusBarItem);
       }
     }),
     statusBarItem,
   );
 
-  void refreshStatus();
+  void refreshCodegraphAvailability(statusBarItem);
   void notifyCodegraphUpdate(context);
 }
 
 export function deactivate(): void {
-  // VS Code calls this when the extension host unloads.
+  clearCodegraphCache();
 }
 
-async function openDashboard(context: vscode.ExtensionContext, sidebarView?: CodegraphSidebarView): Promise<void> {
+async function openDashboard(context: vscode.ExtensionContext, sidebarView?: LazyCodegraphSidebarView): Promise<void> {
+  const { CodegraphDashboardPanel } = await import("./codegraphPanel");
   const workspace = await findCodegraphWorkspace();
   CodegraphDashboardPanel.open(context, workspace, (search) => {
     sidebarView?.setSearchResults(search.query, search.workspacePath, search.results, search.commandPreview);
@@ -73,68 +75,18 @@ async function openDashboard(context: vscode.ExtensionContext, sidebarView?: Cod
 }
 
 async function openGraph(context: vscode.ExtensionContext): Promise<void> {
+  const { CodegraphGraphPanel } = await import("./codegraphGraphPanel");
   const workspace = await findCodegraphWorkspace();
   CodegraphGraphPanel.open(context, workspace);
 }
 
-async function searchSymbols(sidebarView?: CodegraphSidebarView): Promise<void> {
+async function searchSymbols(sidebarView?: LazyCodegraphSidebarView): Promise<void> {
   const workspace = await requireCodegraphWorkspace();
   if (!workspace) {
     return;
   }
-
-  const query = await vscode.window.showInputBox({
-    title: "Codegraph Search",
-    prompt: "Search symbols indexed by Codegraph",
-    placeHolder: "function, class, component, or symbol name",
-  });
-
-  if (!query) {
-    return;
-  }
-
-  const results = await runCommand("search Codegraph", async () => {
-    const limit = vscode.workspace.getConfiguration("codegraph").get<number>("searchLimit") ?? 20;
-    return vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: `Searching Codegraph for "${query}"`,
-        cancellable: false,
-      },
-      () => queryCodegraph(workspace.folder.uri.fsPath, query, limit),
-    );
-  });
-
-  if (!results) {
-    return;
-  }
-
-  const limit = vscode.workspace.getConfiguration("codegraph").get<number>("searchLimit") ?? 20;
-  sidebarView?.setSearchResults(
-    query,
-    workspace.folder.uri.fsPath,
-    results,
-    ["codegraph", "query", "--json", "--path", workspace.folder.uri.fsPath, "--limit", String(limit), query].join(" "),
-  );
-
-  if (results.length === 0) {
-    vscode.window.showInformationMessage(`No Codegraph results for "${query}".`);
-    return;
-  }
-
-  const selected = await vscode.window.showQuickPick(
-    results.map((result) => toSearchPickItem(workspace.folder.uri.fsPath, result)),
-    {
-      title: "Codegraph Results",
-      matchOnDescription: true,
-      matchOnDetail: true,
-      placeHolder: "Select a result to open its file",
-    },
-  );
-
-  if (selected) {
-    await runCommand("open Codegraph result", () => openResult(workspace.folder.uri.fsPath, selected.result));
-  }
+  const { showQuickCodeSearch } = await import("./quickSearch");
+  await showQuickCodeSearch(workspace.folder.uri.fsPath);
 }
 
 async function showStatus(): Promise<void> {
@@ -205,13 +157,14 @@ async function listIndexedFiles(): Promise<void> {
 }
 
 async function syncBundledSkills(context: vscode.ExtensionContext): Promise<void> {
+  const { CODEGRAPH_SKILL_TARGET_ROOTS, syncBundledCodegraphSkills } = await import("./codegraphSkills");
   const folder = await selectWorkspaceFolderForSkills();
   if (!folder) {
     vscode.window.showWarningMessage("Open a workspace folder before syncing bundled Codegraph skills.");
     return;
   }
 
-  const selectedTargets = await selectSkillTargets();
+  const selectedTargets = await selectSkillTargets(CODEGRAPH_SKILL_TARGET_ROOTS);
   if (!selectedTargets) {
     return;
   }
@@ -234,15 +187,17 @@ async function syncBundledSkills(context: vscode.ExtensionContext): Promise<void
   }
 
   const changed = report.copied + report.updated;
-  const targetSummary = summarizeSkillTargetRoots(folder.uri.fsPath, report.targetRoots);
+  const targetSummary = summarizeSkillTargetRoots(folder.uri.fsPath, report.targetRoots, CODEGRAPH_SKILL_TARGET_ROOTS);
   vscode.window.showInformationMessage(
     `Synced ${report.skills.length} Codegraph skills to ${targetSummary}: ${changed} changed, ${report.unchanged} unchanged, ${report.skipped} skipped.`,
   );
 }
 
-async function selectSkillTargets(): Promise<string[] | undefined> {
+async function selectSkillTargets(
+  targetRoots: ReadonlyArray<{ id: string; label: string; relativePath: string }>,
+): Promise<string[] | undefined> {
   const selected = await vscode.window.showQuickPick(
-    CODEGRAPH_SKILL_TARGET_ROOTS.map((target) => ({
+    targetRoots.map((target) => ({
       label: target.label,
       description: target.relativePath,
       detail: "Install the bundled Codegraph skills in this workspace location",
@@ -293,10 +248,14 @@ function getCodegraphSetupPrompt(): string {
   ].join("\n");
 }
 
-function summarizeSkillTargetRoots(workspacePath: string, targetRoots: string[]): string {
+function summarizeSkillTargetRoots(
+  workspacePath: string,
+  targetRoots: string[],
+  knownTargetRoots: ReadonlyArray<{ relativePath: string }>,
+): string {
   const labels = targetRoots.map((target) => path.relative(workspacePath, target) || ".").sort();
   const normalized = labels.map((label) => label.split(path.sep).join("/"));
-  const knownOrder = CODEGRAPH_SKILL_TARGET_ROOTS.map((target) => target.relativePath);
+  const knownOrder = knownTargetRoots.map((target) => target.relativePath);
   const ordered = [
     ...knownOrder.filter((label) => normalized.includes(label)),
     ...normalized.filter((label) => !knownOrder.includes(label)),
@@ -331,7 +290,7 @@ async function requireCodegraphWorkspace() {
 }
 
 async function refreshCodegraphStatus(
-  sidebarView: CodegraphSidebarView,
+  sidebarView: LazyCodegraphSidebarView,
   statusBarItem: vscode.StatusBarItem,
   refreshCaches = false,
 ): Promise<void> {
@@ -357,13 +316,20 @@ async function refreshCodegraphStatus(
     const summary = summarizeStatus(status);
     statusBarItem.text = "$(pass-filled) Codegraph";
     statusBarItem.tooltip = `Codegraph active: ${summary}`;
-    if (vscode.workspace.getConfiguration("codegraph").get<boolean>("preloadOnActivation") ?? true) {
-      preloadCodegraphWorkspace(workspace.folder.uri.fsPath);
-    }
   } catch (error) {
     statusBarItem.text = "$(error) Codegraph";
     statusBarItem.tooltip = `.codegraph found, but status failed: ${getErrorMessage(error)}`;
   }
+}
+
+async function refreshCodegraphAvailability(statusBarItem: vscode.StatusBarItem): Promise<void> {
+  const workspace = await findCodegraphWorkspace();
+  const active = Boolean(workspace);
+  await vscode.commands.executeCommand("setContext", "codegraph.active", active);
+  statusBarItem.text = active ? "$(symbol-structure) Codegraph" : "$(warning) Codegraph";
+  statusBarItem.tooltip = active
+    ? "Codegraph index available. Open the dashboard or search to load it."
+    : "No .codegraph directory found in this workspace";
 }
 
 async function runCommand<T>(label: string, command: () => Thenable<T>): Promise<T | undefined> {

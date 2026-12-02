@@ -36,7 +36,7 @@ export function getDashboardHtml(nonce: string): string {
           <div class="section-head">
             <h2 class="section-title">Search Workbench</h2>
             <form class="search-box" id="searchForm">
-              <input id="query" type="search" placeholder="Search symbols..." autocomplete="off">
+              <input id="query" type="search" aria-label="Code search query" placeholder="Search symbols..." autocomplete="off" maxlength="512">
               <select id="modeFilter" title="Search mode">
                 <option value="symbols">Symbols</option>
                 <option value="text">Text in files</option>
@@ -46,7 +46,14 @@ export function getDashboardHtml(nonce: string): string {
                 <option value="impact">Impact</option>
               </select>
               <button class="with-icon" type="submit">${dashboardIcon("target")}<span>Search</span></button>
+              <button id="cancelSearch" class="ghost" type="button" disabled>Stop</button>
             </form>
+            <details class="search-filter-options"><summary id="searchScopeSummary">Search scope and file filters · Whole index</summary><div class="search-filter-grid">
+              <select id="searchScope" aria-label="Search scope"><option value="workspace">Whole index</option><option value="folder">Current folder</option><option value="file">Current file</option></select>
+              <input id="searchInclude" type="search" aria-label="Include file patterns" placeholder="Include: src/**/*.ts" maxlength="512">
+              <input id="searchExclude" type="search" aria-label="Exclude file patterns" placeholder="Exclude: **/test/**, *.spec.ts" maxlength="512">
+              <label class="group-by-file"><input id="groupByFile" type="checkbox"> Group by file</label>
+            </div></details>
             <div class="option-grid">
               <select id="kindFilter" title="Codegraph kind filter">
                 <option value="">All kinds</option>
@@ -82,6 +89,13 @@ export function getDashboardHtml(nonce: string): string {
           <div class="search-workbench">
             <div class="results-pane">
               <div id="searchError" class="error" hidden></div>
+              <div id="searchNotice" class="search-notice" role="status" aria-live="polite"></div>
+              <div id="searchRecovery" class="empty-actions" hidden>
+                <span>No matches in this search. Try another mode or widen the scope.</span>
+                <button type="button" class="ghost" data-search-recovery="files">Search file names</button>
+                <button type="button" class="ghost" data-search-recovery="text">Search text in files</button>
+                <button type="button" class="ghost" data-search-recovery="clear">Clear scope and file filters</button>
+              </div>
               <div class="list" id="results"><div class="empty">Search Codegraph symbols, inspect matches, and open exact locations.</div></div>
               <div class="toolbar">
                 <span id="resultsCount">0 results</span>
