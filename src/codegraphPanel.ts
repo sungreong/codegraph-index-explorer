@@ -17,6 +17,7 @@ import {
 import { getDashboardHtml } from "./dashboardHtml";
 import type { GraphSeed } from "./codegraphGraphPanel";
 import { SearchOptions } from "./searchOptions";
+import { searchCommandPreview } from "./searchCommandPreview";
 import { getSearchActiveFile } from "./searchContext";
 import { readGraphSourcePreview } from "./graphSourcePreview";
 import { getFilePage } from "./codegraphResults";
@@ -81,7 +82,8 @@ export class CodegraphDashboardPanel {
     const activeFile = workspace ? getSearchActiveFile(workspace.folder.uri.fsPath) : undefined;
     if (CodegraphDashboardPanel.current) {
       CodegraphDashboardPanel.current.panel.reveal(vscode.ViewColumn.One);
-      CodegraphDashboardPanel.current.activeFile = activeFile ?? CodegraphDashboardPanel.current.activeFile;
+      const current = CodegraphDashboardPanel.current;
+      current.activeFile = activeFile ?? (workspace?.folder.uri.fsPath === current.state.workspacePath ? current.activeFile : undefined);
       CodegraphDashboardPanel.current.onSearchResults = onSearchResults;
       void CodegraphDashboardPanel.current.load(workspace);
       return CodegraphDashboardPanel.current;
@@ -145,6 +147,7 @@ export class CodegraphDashboardPanel {
   private async load(workspace: CodegraphWorkspace | undefined): Promise<void> {
     const generation = ++this.loadGeneration;
     this.releaseFiles();
+    if (this.state.workspacePath !== workspace?.folder.uri.fsPath) { this.cancelQueries(); }
     this.workspace = workspace;
     if (!workspace) {
       this.state = {
@@ -180,6 +183,7 @@ export class CodegraphDashboardPanel {
         return;
       }
       this.releaseFiles();
+      this.cancelQueries();
       this.state = {
         ...this.state,
         active: false,
@@ -195,13 +199,13 @@ export class CodegraphDashboardPanel {
     if (message.type === "cancelSearch") {
       this.searchController?.abort(); this.searchRequestId += 1; return;
     }
+    if (!this.state.active && ["search", "previewSource", "relationshipSummary", "related"].includes(message.type)) { return; }
     if (message.type === "previewSource" && message.file && this.state.workspacePath) {
       const generation = ++this.previewGeneration;
-      const lifecycle = this.loadGeneration;
       let text: string;
       try { text = await readGraphSourcePreview(this.state.workspacePath, message.file, message.line); }
       catch (error) { text = getErrorMessage(error); }
-      if (generation === this.previewGeneration && lifecycle === this.loadGeneration && !this.suspended) {
+      if (generation === this.previewGeneration && !this.suspended) {
         void this.panel.webview.postMessage({type:"sourcePreview", text, key:message.key, requestId:message.requestId});
       }
       return;
@@ -301,11 +305,12 @@ export class CodegraphDashboardPanel {
         return;
       }
 
+      this.summaryController?.abort();
       this.onSearchResults?.({
         query,
         workspacePath: this.state.workspacePath,
         results,
-        commandPreview: dashboardCommandPreview(this.state.workspacePath, query, mode, message.kind, limit, depth),
+        commandPreview: searchCommandPreview(this.state.workspacePath, query, mode, message.kind, limit, depth),
       });
       this.panel.webview.postMessage({ type: "searchResults", results, requestId, query, mode,
         notice: mode === "text" ? "Indexed files only · files over 1.5 MB are skipped" : mode === "files" ? "Indexed files only" : "Ranked from up to 200 indexed candidates · narrow the name if needed" });
@@ -484,16 +489,23 @@ export class CodegraphDashboardPanel {
     this.panel.webview.postMessage({ type: "state", ...this.state, workspaceGeneration: this.loadGeneration });
   }
 
+  private cancelQueries(): void {
+    this.searchController?.abort();
+    this.relatedController?.abort();
+    this.summaryController?.abort();
+    this.previewGeneration++;
+    this.searchRequestId++;
+    this.relatedRequestId++;
+  }
+
   private suspend(): void {
     if (this.suspended) {
       return;
     }
     this.suspended = true;
-    this.searchController?.abort(); this.releaseFiles(); this.relatedController?.abort(); this.summaryController?.abort();
-    this.previewGeneration += 1;
+    this.cancelQueries();
+    this.releaseFiles();
     this.loadGeneration += 1;
-    this.searchRequestId += 1;
-    this.relatedRequestId += 1;
     clearCodegraphCache();
     this.state = {
       active: false,
@@ -507,33 +519,6 @@ function normalizePositiveNumber(value: number | undefined, fallback: number): n
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? Math.floor(value)
     : fallback;
-}
-
-function dashboardCommandPreview(
-  workspacePath: string,
-  query: string,
-  mode: CodegraphSearchMode,
-  kind: string | undefined,
-  limit: number,
-  depth: number,
-): string {
-  if (mode === "symbols") {
-    return ["codegraph", "query", "--json", "--path", workspacePath, "--limit", String(limit), kind ? `--kind ${kind}` : "", query].filter(Boolean).join(" ");
-  }
-
-  if (mode === "text") {
-    return ["Codegraph indexed text search", "--workspace", workspacePath, "--limit", String(limit), query].join(" ");
-  }
-
-  if (mode === "files") {
-    return ["codegraph", "files", "--json", "--path", workspacePath, "--format", "flat", "--filter", query, "--limit", String(limit)].join(" ");
-  }
-
-  if (mode === "impact") {
-    return ["codegraph", "impact", "--json", "--path", workspacePath, "--depth", String(depth), query].join(" ");
-  }
-
-  return ["codegraph", mode, "--json", "--path", workspacePath, "--limit", String(limit), query].join(" ");
 }
 
 function getNonce(): string {

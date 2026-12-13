@@ -30,8 +30,7 @@ export class BoundedTtlCache<T> {
   }
 
   getOrCreate(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
-    const now = this.now();
-    this.pruneExpired(now);
+    this.pruneExpired();
     const existing = this.entries.get(key);
     if (existing) {
       this.entries.delete(key);
@@ -39,15 +38,22 @@ export class BoundedTtlCache<T> {
       return existing.promise;
     }
 
-    const promise = load().catch((error) => {
+    // A slow CLI request can outlive the TTL. Share it until the result is available.
+    const promise = load().then(value => {
+      const current = this.entries.get(key);
+      if (current?.promise === promise) {
+        current.expiresAt = this.now() + ttlMs;
+        this.scheduleCleanup();
+      }
+      return value;
+    }, error => {
       if (this.entries.get(key)?.promise === promise) {
         this.entries.delete(key);
       }
       throw error;
     });
-    this.entries.set(key, { expiresAt: now + ttlMs, promise });
+    this.entries.set(key, { expiresAt: Number.POSITIVE_INFINITY, promise });
     this.evictOverflow();
-    this.scheduleCleanup();
     return promise;
   }
 
@@ -62,7 +68,7 @@ export class BoundedTtlCache<T> {
   private evictOverflow(): void {
     while (this.entries.size > this.maxEntries) {
       const oldestKey = this.entries.keys().next().value as string | undefined;
-      if (!oldestKey) {
+      if (oldestKey === undefined) {
         break;
       }
       this.entries.delete(oldestKey);
@@ -82,6 +88,7 @@ export class BoundedTtlCache<T> {
     for (const entry of this.entries.values()) {
       nextExpiry = Math.min(nextExpiry, entry.expiresAt);
     }
+    if (!Number.isFinite(nextExpiry)) { return; }
     const delay = Math.max(nextExpiry - this.now(), 1);
     this.cleanupTimer = setTimeout(() => {
       this.cleanupTimer = undefined;

@@ -1,9 +1,30 @@
+import { getSearchHighlightScript } from "./searchHighlightScript";
+
 export function getDashboardSearchScript(): string {
   return `
     let searchPreviewGeneration = 0;
     let searchPreviewKey = '';
     let searchPreviewText = '';
     let searchRestorePending = true;
+    let restoredResultPage = 1;
+    let lastSavedDashboard = '';
+    function clearSearchContext() {
+      clearTimeout(state.relationshipTimer);
+      state.searchRequestId++;
+      state.relatedRequestId++;
+      state.searchLoading = state.relatedLoading = false;
+      state.results = []; state.visibleResults = []; state.related = [];
+      state.searchError = undefined;
+      state.completedQuery = state.relatedMode = state.relatedSymbol = state.relatedError = '';
+      state.selectedResult = undefined; state.selectedResultKey = '';
+      state.selectedResultKeys = {}; state.relationshipSummaries = {};
+      state.pendingSummaryKey = '';
+      searchPreviewGeneration++; searchPreviewKey = ''; searchPreviewText = '';
+      document.getElementById('searchNotice').textContent = '';
+      document.getElementById('searchRecovery').hidden = true;
+      setError(els.searchError, undefined);
+      setError(els.fileError, undefined);
+    }
     let deferredSearchQuery = '';
     function searchFilterPayload() {
       return { scope: document.getElementById('searchScope').value,
@@ -13,7 +34,11 @@ export function getDashboardSearchScript(): string {
     function updateSearchScopeSummary() {
       const scope = document.getElementById('searchScope').value;
       const label = scope === 'file' ? 'Current file' : scope === 'folder' ? 'Current folder' : 'Whole index';
-      document.getElementById('searchScopeSummary').textContent = 'Search scope and file filters · ' + label +
+      document.getElementById('searchScopeSummary').textContent = 'Search options · ' + label +
+        (els.modeFilter.value === 'symbols' && els.kindFilter.value ? ' · ' + els.kindFilter.value : '') +
+        ' · Limit ' + (Number(els.limitInput.value) || 20) +
+        (els.modeFilter.value === 'impact' ? ' · Depth ' + (Number(els.depthInput.value) || 2) : '') +
+        (document.getElementById('groupByFile').checked ? ' · Grouped by file' : '') +
         (document.getElementById('searchInclude').value.trim() ? ' · Includes active' : '') +
         (document.getElementById('searchExclude').value.trim() ? ' · Excludes active' : '');
     }
@@ -34,7 +59,11 @@ export function getDashboardSearchScript(): string {
         inputs, selectedResultKey: String(selectedResultKey || '').slice(0, 1024),
         filePage:state.filePage, resultPage:state.resultPage,
         filePageSize:state.filePageSize, resultPageSize:state.resultPageSize };
-      if (new TextEncoder().encode(JSON.stringify(dashboard)).length <= 16000) { vscode.setState({dashboard}); }
+      const serialized = JSON.stringify(dashboard);
+      if (serialized !== lastSavedDashboard && new TextEncoder().encode(serialized).length <= 16000) {
+        vscode.setState({dashboard});
+        lastSavedDashboard = serialized;
+      }
     }
     function restoreSearchUi(message) {
       if (!searchRestorePending || !message.workspacePath || !message.active) { return; }
@@ -42,14 +71,18 @@ export function getDashboardSearchScript(): string {
       if (!savedState || !savedState.dashboard || savedState.dashboard.workspacePath !== message.workspacePath) {
         state.inputs = {}; state.selectedResultKey = '';
         deferredSearchQuery = '';
-        state.filePage = 1;
+        state.filePage = 1; restoredResultPage = 1;
+        els.agentQuestion.value = '';
+        document.getElementById('groupByFile').checked = false;
         els.fileFilter.value = ''; els.filePattern.value = '';
         document.getElementById('searchScope').value = 'workspace';
         document.getElementById('searchInclude').value = ''; document.getElementById('searchExclude').value = '';
         els.query.value = ''; return;
       }
       const inputs = savedState.dashboard.inputs || {};
-      state.inputs = inputs; restoreDashboardInputs();
+      state.inputs = inputs;
+      restoredResultPage = Math.max(1, Math.floor(savedState.dashboard.resultPage) || 1);
+      restoreDashboardInputs();
       ['scope','include','exclude'].forEach(key => {
         const id = {scope:'searchScope',include:'searchInclude',exclude:'searchExclude'}[key];
         if (typeof inputs[key] === 'string') { document.getElementById(id).value = inputs[key].slice(0,512); }
@@ -67,14 +100,7 @@ export function getDashboardSearchScript(): string {
         vscode.postMessage(searchPayload(els.query.value.trim(), requestId));
       }
     }
-    function highlightSearch(value) {
-      const text = String(value || '');
-      const query = String(state.completedQuery || '').trim();
-      if (!query) { return escapeHtml(text); }
-      const at = text.toLowerCase().indexOf(query.toLowerCase());
-      return at < 0 ? escapeHtml(text) : escapeHtml(text.slice(0,at)) + '<mark>' +
-        escapeHtml(text.slice(at,at+query.length)) + '</mark>' + escapeHtml(text.slice(at+query.length));
-    }
+    ${getSearchHighlightScript()}
     function requestSearchPreview(item) {
       const key = relationshipKey(item);
       if (key === searchPreviewKey) {
@@ -92,9 +118,9 @@ export function getDashboardSearchScript(): string {
       if (preview) { preview.textContent = searchPreviewText; }
     }
     function wireSearchUx() {
-      const inputs = state.inputs || {};
       ['searchScope','searchInclude','searchExclude'].forEach(id => document.getElementById(id).addEventListener('change', persistDashboardState));
-      document.getElementById('groupByFile').addEventListener('change', () => { renderResults(); persistDashboardState(); });
+      document.getElementById('groupByFile').addEventListener('change', () => renderResults('keep'));
+      els.detailMode.addEventListener('change', persistDashboardState);
       document.getElementById('cancelSearch').addEventListener('click', () => {
         state.searchRequestId++; state.searchLoading = false;
         vscode.postMessage({type:'cancelSearch'}); renderResults();
@@ -108,7 +134,7 @@ export function getDashboardSearchScript(): string {
           document.getElementById('searchScope').value = 'workspace';
           document.getElementById('searchInclude').value = ''; document.getElementById('searchExclude').value = '';
         } else { els.modeFilter.value = action; }
-        syncSearchControls();
+        syncSearchControls(); renderCommandPreview(); persistDashboardState();
         if (!els.query.value.trim()) { els.query.focus(); return; }
         const requestId = ++state.searchRequestId;
         setSearchLoading(els.query.value.trim());

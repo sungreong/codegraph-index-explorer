@@ -1,5 +1,13 @@
 # Change Log
 
+## [0.0.72] - 2026-12-13
+
+- File search now reuses compiled filters and keeps only the best candidates between batches. Text search scores each path once and resolves the workspace root once per scan.
+- Dashboard searches finish without switching tabs. The dashboard restores the inspected result and page, supports keyboard navigation between tabs, and groups filters under **Search options**.
+- Sidebar results highlight matches and preserve edits made while a search runs. Selecting a graph node keeps keyboard focus in the results list.
+- Switching workspaces discards stale results and graph history. Returning to a symbol retries interrupted relationship previews.
+- Cache lifetimes start when results arrive. Windows command scripts have a 90-second timeout, and cancelling a search returns control while its process tree shuts down.
+
 ## [0.0.71] - 2026-12-01
 
 - Defers the Graph Explorer canvas library until a graph is requested and loads it alongside the data. The start screen opens independently.

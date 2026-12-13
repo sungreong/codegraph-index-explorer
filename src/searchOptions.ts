@@ -15,7 +15,7 @@ export function checkSearchCancelled(signal?: AbortSignal): void {
 
 function normalize(value: string): string { return value.replace(/\\/g, "/").replace(/^\.\//, ""); }
 
-export function globMatches(file: string, pattern: string): boolean {
+function compileGlob(pattern: string): (relative: string) => boolean {
   const glob = normalize(pattern.trim());
   let expression = "";
   for (let i = 0; i < glob.length; i++) {
@@ -28,35 +28,64 @@ export function globMatches(file: string, pattern: string): boolean {
     else if (char === "?") { expression += "[^/]"; }
     else { expression += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
   }
-  const value = normalize(file);
-  return new RegExp(`^(?:${expression})$`, "i").test(glob.includes("/") ? value : path.posix.basename(value));
+  const regex = new RegExp("^(?:" + expression + ")$", "i");
+  return glob.includes("/") ? value => regex.test(value) : value => regex.test(path.posix.basename(value));
+}
+
+export function globMatches(file: string, pattern: string): boolean {
+  return compileGlob(pattern)(normalize(file));
+}
+
+function compilePatterns(value = "") {
+  return value.split(",").map(item => item.trim()).filter(Boolean).slice(0, 20).map(compileGlob);
+}
+
+function relativePath(workspacePath: string, file: string): string {
+  if (path.isAbsolute(file)) { return normalize(path.relative(workspacePath, file)); }
+  const relative = normalize(file);
+  return relative.includes("..") ? path.posix.normalize(relative) : relative;
+}
+
+function outsideWorkspace(relative: string): boolean {
+  return relative === ".." || relative.startsWith("../") || path.isAbsolute(relative);
+}
+
+export function createScopeMatcher(workspacePath: string, options: SearchOptions = {}) {
+  const included = compilePatterns(options.include);
+  const excluded = compilePatterns(options.exclude);
+  const active = options.activeFile ? relativePath(workspacePath, options.activeFile) : "";
+  const folder = path.posix.dirname(active);
+  const scoped = options.scope === "file" || options.scope === "folder";
+  if (scoped && (!active || outsideWorkspace(active))) { return () => false; }
+
+  return (file: string) => {
+    const relative = relativePath(workspacePath, file);
+    if (outsideWorkspace(relative)) { return false; }
+    if (options.scope === "file" && relative !== active) { return false; }
+    if (options.scope === "folder" && folder !== "." && !relative.startsWith(folder + "/")) { return false; }
+    return (!included.length || included.some(matches => matches(relative))) &&
+      !excluded.some(matches => matches(relative));
+  };
 }
 
 export function matchesSearchScope(workspacePath: string, file: string, options: SearchOptions = {}): boolean {
-  const relative = normalize(path.isAbsolute(file) ? path.relative(workspacePath, file) : file);
-  if (relative === ".." || relative.startsWith("../") || path.isAbsolute(relative)) { return false; }
-  if (options.scope && options.scope !== "workspace") {
-    if (!options.activeFile) { return false; }
-    const active = normalize(path.relative(workspacePath, options.activeFile));
-    if (options.scope === "file" && relative !== active) { return false; }
-    const folder = path.posix.dirname(active);
-    if (options.scope === "folder" && folder !== "." && !relative.startsWith(folder + "/")) { return false; }
-  }
-  const patterns = (value?: string) => (value || "").split(",").map(item => item.trim()).filter(Boolean).slice(0, 20);
-  const included = patterns(options.include);
-  return (!included.length || included.some(pattern => globMatches(relative, pattern))) &&
-    !patterns(options.exclude).some(pattern => globMatches(relative, pattern));
+  return createScopeMatcher(workspacePath, options)(file);
+}
+
+export function createRelevanceScore(query: string, activeFile?: string, workspacePath = "") {
+  const needle = query.toLowerCase();
+  const active = activeFile ? relativePath(workspacePath, activeFile) : "";
+  const folder = path.posix.dirname(active);
+  return (label: string, filePath: string) => {
+    const name = label.toLowerCase();
+    const file = active && relativePath(workspacePath, filePath);
+    return (name === needle ? 1000 : name.startsWith(needle) ? 500 : name.includes(needle) ? 200 : 0) +
+      (active && file === active ? 60 : active && path.posix.dirname(file) === folder ? 20 : 0);
+  };
 }
 
 export function rankSearchResults(results: CodegraphSearchResult[], query: string, activeFile?: string, workspacePath = ""): CodegraphSearchResult[] {
-  const needle = query.toLowerCase();
-  const active = activeFile ? normalize(path.relative(workspacePath, activeFile)) : "";
-  const score = (item: CodegraphSearchResult) => {
-    const name = item.name.toLowerCase();
-    const file = normalize(item.file);
-    return (name === needle ? 1000 : name.startsWith(needle) ? 500 : name.includes(needle) ? 200 : 0) +
-      (active && file === active ? 60 : active && path.posix.dirname(file) === path.posix.dirname(active) ? 20 : 0);
-  };
-  return results.map((item, index) => ({item,index,score:score(item)}))
-    .sort((a,b) => b.score-a.score || a.index-b.index).map(entry=>entry.item);
+  const score = createRelevanceScore(query, activeFile, workspacePath);
+  return results.map(item => ({ item, score: score(item.name, item.file) }))
+    .sort((a, b) => b.score - a.score).map(entry => entry.item);
 }

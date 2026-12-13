@@ -25,10 +25,12 @@ export function getDashboardHtml(nonce: string): string {
       <div class="metric"><div class="metric-label">Edges</div><div class="metric-value" id="edgesMetric">-</div></div>
     </div>
     <main>
-      <div class="tabs" role="tablist">
-        <button class="tab active" id="tabButton-search" role="tab" aria-selected="true" aria-controls="tab-search" type="button" data-tab="search">Search</button>
-        <button class="tab" id="tabButton-files" role="tab" aria-selected="false" aria-controls="tab-files" type="button" data-tab="files">Indexed Files</button>
-        <button class="tab" id="tabButton-context" role="tab" aria-selected="false" aria-controls="tab-context" type="button" data-tab="context">Context</button>
+      <div class="tabs">
+        <div class="tab-list" role="tablist" aria-label="Codegraph views">
+          <button class="tab active" id="tabButton-search" role="tab" aria-selected="true" aria-controls="tab-search" type="button" data-tab="search">Search</button>
+          <button class="tab" id="tabButton-files" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-files" type="button" data-tab="files">Indexed Files</button>
+          <button class="tab" id="tabButton-context" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-context" type="button" data-tab="context">Context</button>
+        </div>
         <button class="tab action-tab with-icon" id="openGraph" type="button">${dashboardIcon("graph")}<span>Graph Explorer</span></button>
       </div>
       <div class="tab-panels">
@@ -45,40 +47,43 @@ export function getDashboardHtml(nonce: string): string {
                 <option value="callees">Callees</option>
                 <option value="impact">Impact</option>
               </select>
-              <button class="with-icon" type="submit">${dashboardIcon("target")}<span>Search</span></button>
+              <button class="with-icon primary-action" type="submit">${dashboardIcon("target")}<span>Search</span></button>
               <button id="cancelSearch" class="ghost" type="button" disabled>Stop</button>
             </form>
-            <details class="search-filter-options"><summary id="searchScopeSummary">Search scope and file filters · Whole index</summary><div class="search-filter-grid">
-              <select id="searchScope" aria-label="Search scope"><option value="workspace">Whole index</option><option value="folder">Current folder</option><option value="file">Current file</option></select>
-              <input id="searchInclude" type="search" aria-label="Include file patterns" placeholder="Include: src/**/*.ts" maxlength="512">
-              <input id="searchExclude" type="search" aria-label="Exclude file patterns" placeholder="Exclude: **/test/**, *.spec.ts" maxlength="512">
-              <label class="group-by-file"><input id="groupByFile" type="checkbox"> Group by file</label>
-            </div></details>
-            <div class="option-grid">
-              <select id="kindFilter" title="Codegraph kind filter">
-                <option value="">All kinds</option>
-                <option value="function">function</option>
-                <option value="method">method</option>
-                <option value="class">class</option>
-                <option value="interface">interface</option>
-                <option value="type">type</option>
-                <option value="variable">variable</option>
-                <option value="route">route</option>
-                <option value="component">component</option>
-              </select>
-              <select id="detailMode" title="Details display mode">
-                <option value="compact">Compact details</option>
-                <option value="detail">Detailed JSON</option>
-              </select>
-              <input id="limitInput" type="number" min="1" max="100" value="20" title="Limit">
-              <input id="depthInput" type="number" min="1" max="5" value="2" title="Impact depth">
-            </div>
-            <details class="command-details">
-              <summary>CLI</summary>
-              <div class="preview-box" id="commandPreview">codegraph query --json ...</div>
+            <details class="search-filter-options">
+              <summary id="searchScopeSummary">Search options · Whole index · Limit 20</summary>
+              <div class="search-filter-grid">
+                <select id="searchScope" aria-label="Search scope"><option value="workspace">Whole index</option><option value="folder">Current folder</option><option value="file">Current file</option></select>
+                <input id="searchInclude" type="search" aria-label="Include file patterns" placeholder="Include: src/**/*.ts" maxlength="512">
+                <input id="searchExclude" type="search" aria-label="Exclude file patterns" placeholder="Exclude: **/test/**, *.spec.ts" maxlength="512">
+                <label class="group-by-file"><input id="groupByFile" type="checkbox"> Group by file</label>
+              </div>
+              <div class="option-grid">
+                <select id="kindFilter" title="Codegraph kind filter">
+                  <option value="">All kinds</option>
+                  <option value="function">function</option>
+                  <option value="method">method</option>
+                  <option value="class">class</option>
+                  <option value="interface">interface</option>
+                  <option value="type">type</option>
+                  <option value="variable">variable</option>
+                  <option value="route">route</option>
+                  <option value="component">component</option>
+                </select>
+                <select id="detailMode" title="Details display mode">
+                  <option value="compact">Compact details</option>
+                  <option value="detail">Detailed JSON</option>
+                </select>
+                <label>Limit<input id="limitInput" type="number" min="1" max="100" value="20" title="Limit"></label>
+                <label>Impact depth<input id="depthInput" type="number" min="1" max="5" value="2" title="Impact depth"></label>
+              </div>
+              <details class="command-details">
+                <summary>CLI</summary>
+                <div class="preview-box" id="commandPreview">codegraph query --json ...</div>
+              </details>
             </details>
             <div class="agent-copy-panel" aria-label="Agent handoff">
-              <input id="agentQuestion" type="search" placeholder="Question to include when copying an agent prompt" autocomplete="off">
+              <input id="agentQuestion" aria-label="Question for the copied prompt" type="search" placeholder="Question to include when copying an agent prompt" autocomplete="off">
               <div class="agent-copy-actions">
                 <button class="ghost with-icon" id="selectVisibleResults" type="button">${dashboardIcon("checkSquare")}<span>Select Page</span></button>
                 <button class="ghost with-icon" id="copySelectedLocations" type="button">${dashboardIcon("copy")}<span>Copy Locations</span></button>
@@ -88,17 +93,17 @@ export function getDashboardHtml(nonce: string): string {
           </div>
           <div class="search-workbench">
             <div class="results-pane">
-              <div id="searchError" class="error" hidden></div>
+              <div id="searchError" role="alert" class="error" hidden></div>
               <div id="searchNotice" class="search-notice" role="status" aria-live="polite"></div>
               <div id="searchRecovery" class="empty-actions" hidden>
-                <span>No matches in this search. Try another mode or widen the scope.</span>
+                <button type="button" class="ghost" data-search-recovery="symbols">Search symbols</button>
                 <button type="button" class="ghost" data-search-recovery="files">Search file names</button>
                 <button type="button" class="ghost" data-search-recovery="text">Search text in files</button>
                 <button type="button" class="ghost" data-search-recovery="clear">Clear scope and file filters</button>
               </div>
-              <div class="list" id="results"><div class="empty">Search Codegraph symbols, inspect matches, and open exact locations.</div></div>
+              <div class="list" id="results" role="listbox" aria-label="Search results"><div class="empty">Search Codegraph symbols, inspect matches, and open exact locations.</div></div>
               <div class="toolbar">
-                <span id="resultsCount">0 results</span>
+                <span id="resultsCount" role="status">0 results</span>
                 <span id="selectionCount">0 selected</span>
                 <div class="pager">
                   <button class="ghost" id="resultsPrev" type="button">Prev</button>
@@ -131,7 +136,7 @@ export function getDashboardHtml(nonce: string): string {
               </select>
             </div>
           </div>
-          <div id="fileError" class="error" hidden></div>
+          <div id="fileError" role="alert" class="error" hidden></div>
           <div class="list" id="files"><div class="empty">Loading indexed files...</div></div>
           <div class="toolbar">
             <span id="filesCount">0 files</span>

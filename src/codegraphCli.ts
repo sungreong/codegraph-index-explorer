@@ -15,7 +15,8 @@ import {
   normalizeSearchResults,
 } from "./codegraphResults";
 import { findCodegraphWorkspaceInfo } from "./codegraphWorkspace";
-import { SearchOptions, checkSearchCancelled, matchesSearchScope, rankSearchResults } from "./searchOptions";
+import { SearchOptions, checkSearchCancelled, createScopeMatcher, rankSearchResults } from "./searchOptions";
+import { hasGlob, orderIndexedFiles } from "./indexedFileSearch";
 import { runCodegraphProcess } from "./codegraphProcess";
 
 const STATUS_CACHE_TTL_MS = 5_000;
@@ -108,7 +109,8 @@ export async function searchCodegraphIndex(
     return searchIndexedText(workspacePath, search, requestedLimit, options);
   }
   checkSearchCancelled(options.signal);
-  return rankSearchResults(results.filter(item => matchesSearchScope(workspacePath, item.file, options)), search, options.activeFile, workspacePath).slice(0, requestedLimit);
+  const matchesScope = createScopeMatcher(workspacePath, options);
+  return rankSearchResults(results.filter(item => matchesScope(item.file)), search, options.activeFile, workspacePath).slice(0, requestedLimit);
 }
 
 export async function getCodegraphStatus(workspacePath: string): Promise<unknown> {
@@ -142,13 +144,8 @@ export async function searchCodegraphFiles(workspacePath: string, search: string
       ? await listCodegraphFiles(workspacePath, undefined, query, options.signal)
       : await listCodegraphFiles(workspacePath, undefined, undefined, options.signal);
     checkSearchCancelled(options.signal);
-    const terms = searchTerms(query);
-    const matches = files
-      .filter((file) => matchesSearchScope(workspacePath, file.path, options) && (hasGlob(query) || matchesFileQuery(file.path, terms)))
-      .map((file) => ({ file, score: scoreFileMatch(file.path, terms) }))
-      .sort((left, right) => right.score - left.score || left.file.path.localeCompare(right.file.path))
-      .map(({ file }) => fileResultToSearchResult(file));
-    return rankSearchResults(matches, query, options.activeFile, workspacePath).slice(0, limit);
+    const matches = await orderIndexedFiles(files, workspacePath, query, options, limit);
+    return matches.map(fileResultToSearchResult);
   };
   return options.signal ? load() : fileSearchCache.getOrCreate(key, SEARCH_CACHE_TTL_MS, load);
 }
@@ -163,12 +160,9 @@ export async function searchIndexedText(workspacePath: string, search: string, l
     }
 
     const files = await listCodegraphFiles(workspacePath, undefined, undefined, options.signal);
-    const terms = searchTerms(query);
-    const orderedFiles = files.filter(file => matchesSearchScope(workspacePath, file.path, options)).sort((left, right) => {
-      const leftScore = scoreFileMatch(left.path, terms);
-      const rightScore = scoreFileMatch(right.path, terms);
-      return rightScore - leftScore || left.path.localeCompare(right.path);
-    });
+    const orderedFiles = await orderIndexedFiles(files, workspacePath, query, options);
+    if (!orderedFiles.length) { return []; }
+    const root = await realpath(workspacePath);
     const results: CodegraphSearchResult[] = [];
 
     for (const file of orderedFiles) {
@@ -177,7 +171,7 @@ export async function searchIndexedText(workspacePath: string, search: string, l
         break;
       }
 
-      const text = await readIndexedTextFile(workspacePath, file.path, options.signal);
+      const text = await readIndexedTextFile(root, workspacePath, file.path, options.signal);
       if (!text) {
         continue;
       }
@@ -309,13 +303,14 @@ function fileResultToSearchResult(file: CodegraphFileResult): CodegraphSearchRes
   };
 }
 
-async function readIndexedTextFile(workspacePath: string, filePath: string, signal?: AbortSignal): Promise<string | undefined> {
+async function readIndexedTextFile(root: string, workspacePath: string, filePath: string, signal?: AbortSignal): Promise<string | undefined> {
   let handle;
   try {
     checkSearchCancelled(signal);
-    const root = await realpath(workspacePath);
     const target = await realpath(resolveResultUri(workspacePath, filePath).fsPath);
-    if (!matchesSearchScope(root, path.relative(root, target))) { return undefined; }
+    const relative = path.relative(root, target);
+    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) { return undefined; }
+    checkSearchCancelled(signal);
     handle = await open(target, "r");
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > 1_500_000) { return undefined; }
@@ -329,68 +324,6 @@ async function readIndexedTextFile(workspacePath: string, filePath: string, sign
     checkSearchCancelled(signal);
     return undefined;
   } finally { await handle?.close(); }
-}
-
-function searchTerms(value: string): string[] {
-  return value
-    .toLowerCase()
-    .split(/[\s/\\._-]+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-function matchesFileQuery(filePath: string, terms: string[]): boolean {
-  if (!terms.length) {
-    return true;
-  }
-
-  const normalized = normalizeGraphPath(filePath).toLowerCase();
-  const basename = path.basename(normalized);
-  return terms.every((term) => normalized.includes(term) || fuzzyIncludes(basename, term));
-}
-
-function scoreFileMatch(filePath: string, terms: string[]): number {
-  const normalized = normalizeGraphPath(filePath).toLowerCase();
-  const basename = path.basename(normalized);
-  return terms.reduce((score, term) => {
-    if (basename === term) {
-      return score + 120;
-    }
-    if (basename.startsWith(term)) {
-      return score + 80;
-    }
-    if (basename.includes(term)) {
-      return score + 50;
-    }
-    if (normalized.includes(term)) {
-      return score + 20;
-    }
-    if (fuzzyIncludes(basename, term)) {
-      return score + 8;
-    }
-    return score;
-  }, 0);
-}
-
-function fuzzyIncludes(value: string, query: string): boolean {
-  let index = 0;
-  for (const char of value) {
-    if (char === query[index]) {
-      index += 1;
-      if (index === query.length) {
-        return true;
-      }
-    }
-  }
-  return query.length === 0;
-}
-
-function hasGlob(value: string): boolean {
-  return /[*?[\]{}]/.test(value);
-}
-
-function normalizeGraphPath(value: string): string {
-  return value.replace(/\\/g, "/");
 }
 
 function trimLabel(value: string, maxLength: number): string {

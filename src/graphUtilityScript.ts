@@ -110,6 +110,7 @@ export function getGraphUtilityScript(): string {
 
     function resetSelection(clearCluster) {
       state.selectedId = '';
+      updateNodeListSelection();
       state.focusIds = new Set();
       state.focusEdges = new Set();
       state.focusOnly = false;

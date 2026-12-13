@@ -105,8 +105,8 @@ function element(id) {
     dom.set(id, {
       value: "", selectedOptions: [{ text: "Symbols" }], listeners: {},
       addEventListener(type, callback) { this.listeners[type] = callback; },
-      setAttribute() {}, querySelectorAll() { return []; },
-      set innerHTML(_) { if (id === "results") { resultRenders++; } },
+      setAttribute() {}, focus() {}, querySelectorAll() { return []; },
+      set innerHTML(value) { if (id === "results") { this.rendered = value; resultRenders++; } },
     });
   }
   return dom.get(id);
@@ -149,6 +149,16 @@ assert.equal(messages.at(-1).item, item);
 element("selectAll").listeners.click();
 assert.equal(element("meta").textContent, "1 result");
 assert.equal(resultRenders, rendersBeforeSelection);
+
+assert.match(element('results').rendered, /<mark>find<\/mark>/);
+listeners.message({data:{type:'loading', query:'find'}});
+element('query').value = 'new draft';
+element('query').listeners.input();
+show('ready', {workspacePath:'/repo', query:'find', results:[{...item,name:'find<script>'}]});
+assert.equal(element('query').value,'new draft');
+assert.match(element('results').rendered, /<mark>find<\/mark>&lt;script&gt;/);
+element('cancelSearch').listeners.click();
+assert.equal(element('query').value,'new draft');
 
 async function testWorkspaceTransitions() {
   const cli = require("../out/codegraphCli");

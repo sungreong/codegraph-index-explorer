@@ -295,6 +295,16 @@ export function getGraphScript(): string {
       const message = event.data;
       if (explorationPaused && ['filesResults', 'graphResults', 'expandedNode', 'loading', 'error', 'sourcePreview'].includes(message.type)) { return; }
       if (message.type === 'state') {
+        if (state.workspacePath && state.workspacePath !== message.workspacePath) {
+          uxBootstrapped = false; graphStarted = false; explorationPaused = false;
+          restoreTarget = null; replaySteps = []; replaying = false;
+          undoViews = []; redoViews = []; currentFileContext = null;
+          state.initialGraphKey = ''; state.initialGraphApplied = false;
+          state.activity = []; renderActivity();
+          els.query.value = ''; els.filePattern.value = '';
+          document.getElementById('nodeListFilter').value = ''; nodeListPage = 0;
+          showGraphWelcome();
+        }
         state.workspacePath = message.workspacePath || '';
         state.indexUpdatedAt = Number(message.indexUpdatedAt) || 0;
         els.workspace.textContent = message.workspaceName ? message.workspaceName + ' | ' + message.workspacePath : 'No Codegraph workspace';
