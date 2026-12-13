@@ -56,11 +56,11 @@ const {
   assert.deepEqual(
     first.targetRoots.map((target) => path.relative(workspacePath, target)).sort(),
     [
-      ".agents\\skills",
-      ".claude\\skills",
-      ".codex\\skills",
-      ".cursor\\skills",
-      ".gemini\\skills",
+      path.join(".agents", "skills"),
+      path.join(".claude", "skills"),
+      path.join(".codex", "skills"),
+      path.join(".cursor", "skills"),
+      path.join(".gemini", "skills"),
       "codegraph_skills",
     ].sort(),
   );
@@ -128,7 +128,7 @@ const {
   assert.equal(selectedOnly.targets.length, 4);
   assert.deepEqual(
     selectedOnly.targetRoots.map((target) => path.relative(selectedTarget, target)).sort(),
-    [".agents\\skills", ".cursor\\skills"].sort(),
+    [path.join(".agents", "skills"), path.join(".cursor", "skills")].sort(),
   );
   assert.equal(fs.existsSync(path.join(selectedTarget, ".claude", "skills")), false);
 

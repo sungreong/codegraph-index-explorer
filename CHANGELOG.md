@@ -1,5 +1,9 @@
 # Change Log
 
+## [0.0.73] - 2026-12-13
+
+- Includes the search and navigation improvements from 0.0.72. The bundled skill tests now use platform-specific paths so the Linux release runner can package the extension.
+
 ## [0.0.72] - 2026-12-13
 
 - File search now reuses compiled filters and keeps only the best candidates between batches. Text search scores each path once and resolves the workspace root once per scan.
