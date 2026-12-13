@@ -66,8 +66,6 @@ export class CodegraphGraphPanel {
   private indexWatcher: vscode.FileSystemWatcher | undefined;
   private indexChangeTimer: ReturnType<typeof setTimeout> | undefined;
   private watchedCodegraphPath = "";
-  private webviewReady = false;
-  private lastAutoLoadKey = "";
   private graphRequestId = 0;
   private loadGeneration = 0;
   private workspace: CodegraphWorkspace | undefined;
@@ -83,7 +81,8 @@ export class CodegraphGraphPanel {
       ? getCurrentFileContext(editor, workspace) : undefined;
     if (CodegraphGraphPanel.current) {
       CodegraphGraphPanel.current.panel.reveal(vscode.ViewColumn.One);
-      CodegraphGraphPanel.current.currentFile = currentFile ?? CodegraphGraphPanel.current.currentFile;
+      const current = CodegraphGraphPanel.current;
+      current.currentFile = editor || workspace?.folder.uri.fsPath !== current.state.workspacePath ? currentFile : current.currentFile;
       void CodegraphGraphPanel.current.load(workspace, initialGraph);
       return CodegraphGraphPanel.current;
     }
@@ -119,8 +118,6 @@ export class CodegraphGraphPanel {
       clearCodegraphCache();
       this.state = {};
       this.workspace = undefined;
-      this.webviewReady = false;
-      this.lastAutoLoadKey = "";
       CodegraphGraphPanel.current = undefined;
       for (const disposable of this.disposables.splice(0)) {
         disposable.dispose();
@@ -153,19 +150,23 @@ export class CodegraphGraphPanel {
 
   private async load(workspace: CodegraphWorkspace | undefined, initialGraph?: GraphSeed): Promise<void> {
     const generation = ++this.loadGeneration;
+    if (this.state.workspacePath !== workspace?.folder.uri.fsPath) {
+      this.cancelGraphSearch();
+      this.graphRequestId++;
+      this.previewRequestId++;
+      this.disposeIndexWatcher();
+      this.cache.clear();
+      this.state = {};
+    }
     this.workspace = workspace;
     if (!workspace) {
       this.state = {};
-      this.lastAutoLoadKey = "";
+      this.postState();
       this.panel.webview.postMessage({ type: "error", message: "No .codegraph directory found in this workspace." });
       return;
     }
 
     const workspacePath = workspace.folder.uri.fsPath;
-    if (this.state.workspacePath !== workspacePath) {
-      this.lastAutoLoadKey = "";
-    }
-
     const indexUpdatedAt = await getCodegraphIndexUpdatedAt(workspace.codegraphPath);
     if (generation !== this.loadGeneration || this.suspended) {
       return;
@@ -193,7 +194,6 @@ export class CodegraphGraphPanel {
       return;
     }
     if (message.type === "ready") {
-      this.webviewReady = true;
       this.postState();
       return;
     }
@@ -273,7 +273,10 @@ export class CodegraphGraphPanel {
       }
 
       this.setCachedPayload(cacheKey, files);
-      if (force) { await this.refreshIndexMetadata(); }
+      if (force) {
+        await this.refreshIndexMetadata();
+        if (requestId !== this.graphRequestId) { return; }
+      }
       this.panel.webview.postMessage({ type: "filesResults", files, requestId });
     } catch (error) {
       if (requestId !== this.graphRequestId) {
@@ -316,7 +319,10 @@ export class CodegraphGraphPanel {
       }
 
       this.setCachedPayload(cacheKey, results);
-      if (message.force) { await this.refreshIndexMetadata(); }
+      if (message.force) {
+        await this.refreshIndexMetadata();
+        if (requestId !== this.graphRequestId) { return; }
+      }
       this.panel.webview.postMessage({ type: "graphResults", results, requestId });
     } catch (error) {
       if (requestId !== this.graphRequestId) {
@@ -434,13 +440,14 @@ export class CodegraphGraphPanel {
     this.panel.webview.postMessage({ type: "state", ...this.state });
   }
 
-  private async refreshIndexMetadata(): Promise<void> {
-    if (!this.state.codegraphPath) {
-      return;
-    }
-
-    this.state.indexUpdatedAt = await getCodegraphIndexUpdatedAt(vscode.Uri.file(this.state.codegraphPath));
+  private async refreshIndexMetadata(): Promise<boolean> {
+    const generation = this.loadGeneration;
+    if (!this.state.codegraphPath || this.suspended) { return false; }
+    const updatedAt = await getCodegraphIndexUpdatedAt(vscode.Uri.file(this.state.codegraphPath));
+    if (generation !== this.loadGeneration || this.suspended) { return false; }
+    this.state.indexUpdatedAt = updatedAt;
     this.postState();
+    return true;
   }
 
   private watchCodegraphIndex(workspace: CodegraphWorkspace): void {
@@ -472,7 +479,7 @@ export class CodegraphGraphPanel {
   private async handleIndexChanged(): Promise<void> {
     clearCodegraphCache();
     this.cache.clear();
-    await this.refreshIndexMetadata();
+    if (!await this.refreshIndexMetadata()) { return; }
     this.panel.webview.postMessage({ type: "indexChanged", indexUpdatedAt: this.state.indexUpdatedAt });
   }
 
@@ -531,8 +538,6 @@ export class CodegraphGraphPanel {
     this.loadGeneration += 1;
     this.graphRequestId += 1;
     this.previewRequestId += 1;
-    this.webviewReady = false;
-    this.lastAutoLoadKey = "";
     this.cache.clear();
     clearCodegraphCache();
     this.disposeIndexWatcher();

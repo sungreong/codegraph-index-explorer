@@ -370,7 +370,8 @@ export function getGraphCoreScript(): string {
       renderMiniMap();
       state.network.focus(node.id, { scale: Math.max(0.92, state.network.getScale()), animation: animationOptions(360) });
       requestNodePreview(node);
-      renderNodeList();
+      if (graphChanged) { renderNodeList(); }
+      else { updateNodeListSelection(); }
       persistView();
     }
 

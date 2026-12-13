@@ -63,6 +63,16 @@ async function run() {
   assert.equal(cliCalls,1,'hidden panels must reject queued data messages');
   panel.visible=true; onVisibility({webviewPanel:panel}); onMessage({type:'ready'}); await flush();
   assert.equal(cliCalls,1,'reveal must wait for the restored webview request');
+  const pending=[];
+  vscode.workspace.fs.stat=()=>new Promise(resolve=>pending.push(resolve));
+  onMessage({type:'search',query:'old',force:true});
+  await flush();
+  assert.ok(pending.length>0);
+  onMessage({type:'loadFiles'});
+  await flush();
+  pending.forEach(resolve=>resolve({mtime:456}));
+  await flush();
+  assert.equal(posted.some(message=>message.type==='graphResults'),false,'a superseded refresh cannot replace the current graph');
   onDispose();
   assert.equal(watcherDisposals,2);
 }

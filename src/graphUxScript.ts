@@ -107,7 +107,7 @@ export function getGraphUxScript(): string {
 
     function bootstrapGraph(message) {
       if (!message.workspacePath) { return; }
-      currentFileContext = message.currentFile || currentFileContext;
+      currentFileContext = message.currentFile || null;
       const button = document.getElementById('startCurrentFile');
       button.disabled = !currentFileContext;
       button.title = currentFileContext ? currentFileContext.path : 'Open a source file first';
@@ -141,7 +141,10 @@ export function getGraphUxScript(): string {
       if (state.network) { state.network.destroy(); state.network = null; }
       state.nodeData = null; state.edgeData = null;
       state.files = []; state.results = []; state.graph = { nodes: [], edges: [] };
-      state.selectedId = ''; expansionSteps = [];
+      resetSelection(true);
+      state.expandedKeys.clear();
+      state.expandedCount = 0;
+      expansionSteps = [];
       els.network.innerHTML = '';
       els.details.innerHTML = '';
       els.clusterOverlay.innerHTML = '';
@@ -219,14 +222,21 @@ export function getGraphUxScript(): string {
       restoreView(view);
     }
 
+    function updateNodeListSelection() {
+      if (document.getElementById('nodeList').hidden) { return; }
+      document.getElementById('nodeListItems').querySelectorAll('[data-list-node]').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.listNode === state.selectedId));
+      });
+    }
+
     function renderNodeList() {
       if (document.getElementById('nodeList').hidden) { return; }
       const filter = document.getElementById('nodeListFilter').value.trim().toLowerCase();
       const nodes = state.graph.nodes.filter((node) => canOpenNode(node) &&
         (!filter || (node.label + ' ' + nodeLocationText(node)).toLowerCase().includes(filter)));
       const pages = Math.max(1, Math.ceil(nodes.length / 20));
-      nodeListPage = Math.min(nodeListPage, pages - 1);
-      document.getElementById('nodeListCount').textContent = nodes.length + ' items · page ' + (nodeListPage + 1) + '/' + pages;
+      nodeListPage = Math.max(0, Math.min(nodeListPage, pages - 1));
+      document.getElementById('nodeListCount').textContent = !nodes.length && filter ? 'No matches. Try a shorter name or clear the filter.' : nodes.length + ' items · page ' + (nodeListPage + 1) + '/' + pages;
       document.getElementById('nodeListPrev').disabled = nodeListPage === 0;
       document.getElementById('nodeListNext').disabled = nodeListPage >= pages - 1;
       document.getElementById('nodeListItems').innerHTML = nodes.slice(nodeListPage * 20, (nodeListPage + 1) * 20).map((node) =>
@@ -284,7 +294,7 @@ export function getGraphUxScript(): string {
       document.getElementById('toggleNodeList').addEventListener('click', () => {
         const list = document.getElementById('nodeList'); list.hidden = !list.hidden;
         if (list.hidden) { document.getElementById('nodeListItems').innerHTML = ''; }
-        else { renderNodeList(); }
+        else { renderNodeList(); document.getElementById('nodeListFilter').focus(); }
         document.getElementById('toggleNodeList').setAttribute('aria-expanded', String(!list.hidden));
         persistView();
       });
