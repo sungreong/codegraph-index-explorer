@@ -27,6 +27,25 @@ async function run() {
   }), /expected failure/);
   assert.equal(cache.size, 0, "failed loads should not remain cached");
 
+  let complete;
+  const slow = cache.getOrCreate("slow", 100, () => new Promise(resolve => { complete = resolve; }));
+  now += 500;
+  assert.equal(cache.getOrCreate("slow", 100, () => load("duplicate")), slow);
+  complete("ready");
+  await slow;
+  now += 99;
+  assert.equal(await cache.getOrCreate("slow", 100, () => load("duplicate")), "ready");
+  now += 2;
+  assert.equal(cache.size, 0, "the TTL starts when the result becomes available");
+
+  const replaced = cache.getOrCreate("", 100, () => new Promise(resolve => { complete = resolve; }));
+  await cache.getOrCreate("one", 100, () => load("one"));
+  await cache.getOrCreate("two", 100, () => load("two"));
+  assert.equal(cache.size, 2, "even an empty key must be evictable");
+  complete("obsolete");
+  await replaced;
+  assert.equal(cache.entries.has(""), false, "an evicted request cannot reinsert itself");
+
   const realTimeCache = new BoundedTtlCache(2);
   await realTimeCache.getOrCreate("short", 10, async () => "value");
   await new Promise((resolve) => setTimeout(resolve, 30));

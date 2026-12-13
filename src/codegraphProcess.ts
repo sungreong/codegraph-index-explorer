@@ -4,7 +4,8 @@ import { checkSearchCancelled } from "./searchOptions";
 // Kill the owned command tree on Windows: terminating cmd.exe alone leaves its CLI child running.
 export function runCodegraphProcess(command: string, args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
   checkSearchCancelled(signal);
-  if (process.platform === "win32" && /(?:^|[\\/])cmd(?:\.exe)?$/i.test(command) && args.slice(3).some(arg => /[&|<>^%!\r\n"]/.test(arg))) {
+  const windowsWrapper = process.platform === "win32" && /(?:^|[\\/])cmd(?:\.exe)?$/i.test(command);
+  if (windowsWrapper && args.slice(3).some(arg => /[&|<>^%!\r\n"]/.test(arg))) {
     return Promise.reject(new Error("This CLI wrapper cannot safely search shell punctuation. Use Text in files, or configure a native CLI executable."));
   }
   return new Promise((resolve, reject) => {
@@ -16,18 +17,27 @@ export function runCodegraphProcess(command: string, args: string[], cwd: string
     }, (error, stdout) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
-      if (cancelled) { reject(new Error(timedOut ? "Search timed out. Narrow the query and retry." : "Search cancelled")); }
-      else if (error) { reject(error); }
+      if (cancelled) { return; }
+      if (error) { reject(error); }
       else { resolve(stdout); }
     });
     const cancel = () => {
-      if (cancelled || !child.pid || child.exitCode !== null) { return; }
+      if (cancelled) { return; }
       cancelled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      // Waiting for taskkill to exit can hold the UI open for several seconds.
+      reject(new Error(timedOut ? "Codegraph timed out. Check the CLI and index, then retry." : "Search cancelled"));
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) { return; }
       if (process.platform === "win32") {
-        execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => undefined);
+        execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 30_000 }, error => {
+          if (error && child.exitCode === null && child.signalCode === null) { child.kill(); }
+        });
       } else { child.kill("SIGTERM"); }
     };
-    const timer = setTimeout(() => { timedOut = true; cancel(); }, 30_000);
+    // npm's Windows wrapper launches cmd, the npm shim, then the bundled CLI.
+    const timeoutMs = windowsWrapper ? 90_000 : 30_000;
+    const timer = setTimeout(() => { timedOut = true; cancel(); }, timeoutMs);
     timer.unref();
     signal?.addEventListener("abort", cancel, {once:true});
     if (signal?.aborted) { cancel(); }
