@@ -6,7 +6,13 @@ export function getDashboardStyles(): string {
     mark { background: var(--vscode-editor-findMatchHighlightBackground, #806400); color: inherit; }
     .file-group-heading { padding: 8px; font-weight: 650; overflow-wrap: anywhere; background: var(--vscode-sideBar-background); border-bottom: 1px solid var(--vscode-panel-border); }
     .search-source-preview { max-height: 190px; overflow: auto; padding: 10px; font-family: var(--vscode-editor-font-family); font-size: 12px; background: var(--vscode-textCodeBlock-background); }
-    .search-notice { font-size: 12px; color: var(--vscode-descriptionForeground); padding: 6px 0; }
+    .search-notice { font-size: 12px; color: var(--vscode-descriptionForeground); padding: 6px 14px; overflow-wrap: anywhere; }
+    .search-notice:empty { display: none; }
+    #searchRecovery { padding: 0 14px 8px; }
+    .results-pane > .list { flex: 1; }
+    .tab-list { display: flex; gap: 4px; }
+    .tab-list .tab { white-space: nowrap; }
+    .tab-list .tab[aria-selected="true"] { box-shadow: inset 0 2px var(--vscode-focusBorder); }
     .group-by-file { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
     .group-by-file input { width: 16px; min-height: 16px; }
     body {
@@ -75,7 +81,7 @@ export function getDashboardStyles(): string {
     }
     .tab.active { background: var(--vscode-editorWidget-background); border-color: var(--vscode-panel-border); }
     .tab[aria-selected="true"] { background: var(--vscode-editorWidget-background); border-color: var(--vscode-panel-border); }
-    .tab-panels { min-height: 0; display: grid; }
+    .tab-panels { min-height: 0; min-width: 0; display: grid; overflow: auto; }
     section.tab-panel { min-width: 0; min-height: 0; display: none; flex-direction: column; container-type: inline-size; }
     section.tab-panel.active { display: flex; }
     .section-head { padding: 14px 16px 10px; border-bottom: 1px solid var(--vscode-panel-border); }
@@ -103,11 +109,13 @@ export function getDashboardStyles(): string {
       white-space: nowrap;
     }
     .search-box { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr minmax(140px, auto) auto auto; gap: 6px; }
-    .search-filter-options { grid-column: 1 / -1; }
+    .search-filter-options { min-width: 0; grid-column: 1 / -1; overflow-wrap: anywhere; }
     .search-filter-options summary { cursor: pointer; padding: 4px 0; }
     .search-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; padding: 8px 0; }
     .head-tools { display: grid; grid-template-columns: 1fr minmax(140px, 0.35fr) auto; gap: 8px; align-items: center; }
-    .option-grid { grid-column: 1 / 2; display: grid; grid-template-columns: minmax(150px, 0.6fr) minmax(150px, 0.6fr) 88px 88px; gap: 6px; margin-top: 0; }
+    .option-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; align-items: end; }
+    .option-grid label { color: var(--vscode-descriptionForeground); font-size: 12px; }
+    .option-grid label input { display: block; margin-top: 3px; }
     .agent-copy-panel {
       grid-column: 1 / -1;
       display: grid;
@@ -186,6 +194,7 @@ export function getDashboardStyles(): string {
       background: var(--vscode-editor-background);
     }
     .pager, .page-numbers, .row-actions { display: flex; align-items: center; gap: 6px; }
+    .pager select { width: auto; min-height: 28px; padding: 3px 6px; }
     .pager { min-width: 0; flex-wrap: wrap; white-space: normal; justify-content: flex-end; }
     .page-number { min-width: 28px; }
     .jump { width: 64px; padding: 4px 6px; }
@@ -203,6 +212,7 @@ export function getDashboardStyles(): string {
     }
     .row:has(.result-check) { grid-template-columns: max-content minmax(0, 1fr) minmax(112px, max-content); }
     .result-check {
+      position: relative;
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -280,10 +290,12 @@ export function getDashboardStyles(): string {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 112px; max-width: 180px; }
+    .row-side { display: flex; align-items: center; align-self: start; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 280px; }
+    .row-side .badge { align-self: center; max-width: 88px; }
     .row-actions { flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
     .row-actions button,
     .row-side > button {
+      padding: 3px 8px; font-size: 11px;
       min-height: 28px;
       min-width: 54px;
     }
@@ -519,11 +531,9 @@ export function getDashboardStyles(): string {
       background: transparent;
       text-decoration: underline;
     }
-    .error { padding: 10px 16px; color: var(--vscode-errorForeground); border-bottom: 1px solid var(--vscode-panel-border); }
+    .error { overflow-wrap: anywhere; padding: 10px 16px; color: var(--vscode-errorForeground); border-bottom: 1px solid var(--vscode-panel-border); }
     .command-details {
-      grid-column: 2 / 3;
-      align-self: center;
-      margin-top: 0;
+      margin-top: 8px;
       color: var(--vscode-descriptionForeground);
       font-size: 11px;
     }
@@ -619,8 +629,16 @@ export function getDashboardStyles(): string {
       .detail-grid { grid-template-columns: 1fr; }
       section.tab-panel { min-height: 360px; }
     }
+    @media (max-width: 900px), (max-height: 600px) {
+      #tab-search .section-head { flex: none; }
+      .search-workbench { min-height: 330px; }
+      .results-pane { overflow: auto; }
+      .row-relations:empty { display: none; }
+      .results-pane > .list { min-height: 150px; }
+      .toolbar { flex: none; }
+    }
     @container (max-width: 900px) {
-      .search-workbench { grid-template-columns: 1fr; }
+      .search-workbench { grid-template-columns: 1fr; min-height: 460px; grid-template-rows: minmax(280px, 1fr) minmax(160px, 35%); }
       .search-inspector { border-left: 0; border-top: 1px solid var(--vscode-panel-border); max-height: 260px; }
       .row,
       .row:has(.result-check) { grid-template-columns: max-content minmax(0, 1fr); }
@@ -642,7 +660,7 @@ export function getDashboardStyles(): string {
     }
     @media (max-width: 560px) {
       header { padding: 10px 12px; }
-      .status-row { padding: 5px 12px; gap: 6px; }
+      .status-row { padding: 5px 12px; gap: 6px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
       .metric { grid-template-columns: 1fr; gap: 2px; }
       .tabs { padding: 5px 12px 0; overflow-x: auto; }
       .tab { padding: 5px 9px; }
@@ -657,8 +675,13 @@ export function getDashboardStyles(): string {
       .agent-copy-panel,
       .command-details,
       .command-details[open] { grid-column: 1 / -1; }
+      .search-box { grid-template-columns: minmax(0, 1fr) auto auto; }
+      .search-box #query { grid-column: 1 / -1; }
+      .option-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .agent-copy-actions { justify-content: flex-start; }
-      .toolbar { align-items: flex-start; flex-direction: column; }
+      .agent-copy-actions button { padding: 4px 6px; font-size: 12px; }
+      .agent-copy-actions svg { display: none; }
+      .toolbar { gap: 4px 12px; padding: 6px 12px; }
       .pager { flex-wrap: wrap; white-space: normal; }
       .row { grid-template-columns: 1fr; gap: 8px; padding: 9px 12px; }
       .row:has(.result-check) { grid-template-columns: max-content minmax(0, 1fr); }

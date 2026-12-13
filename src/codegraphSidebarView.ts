@@ -9,9 +9,11 @@ import {
   resolveResultUri,
   CodegraphSearchMode,
 } from "./codegraphCli";
+import { getSearchHighlightScript } from "./searchHighlightScript";
 import { getWebviewBaseStyles } from "./webviewDesign";
 import { webviewIcon } from "./webviewIcons";
 import { SearchOptions } from "./searchOptions";
+import { searchCommandPreview } from "./searchCommandPreview";
 import { getSearchActiveFile } from "./searchContext";
 import { getSidebarSetupHtml, setupCommands, type SetupCommand } from "./sidebarSetup";
 
@@ -144,6 +146,8 @@ export class CodegraphSidebarView implements vscode.WebviewViewProvider {
     if (this.suspended || this.state.screen !== "ready" || this.state.workspacePath !== workspacePath) {
       return;
     }
+    this.searchController?.abort();
+    this.searchRequestId++;
     this.state = {
       ...this.state,
       query,
@@ -241,7 +245,7 @@ export class CodegraphSidebarView implements vscode.WebviewViewProvider {
       const limit = normalizePositiveNumber(message.limit, vscode.workspace.getConfiguration("codegraph").get<number>("searchLimit") ?? 20);
       const depth = normalizePositiveNumber(message.depth, 2);
       const mode = message.mode ?? "symbols";
-      const commandPreview = commandPreviewFor(this.state.workspacePath, query, mode, message.kind, limit, depth);
+      const commandPreview = searchCommandPreview(this.state.workspacePath, query, mode, message.kind, limit, depth);
       const results = await searchCodegraphIndex(this.state.workspacePath, query, mode, Math.min(100,limit), message.kind, Math.min(5,depth), {
         signal:controller.signal, activeFile:this.activeFile, scope:message.scope, include:message.include?.slice(0,512), exclude:message.exclude?.slice(0,512),
       });
@@ -250,6 +254,7 @@ export class CodegraphSidebarView implements vscode.WebviewViewProvider {
         return;
       }
 
+      this.searchController = undefined;
       this.setSearchResults(query, this.state.workspacePath, results, commandPreview);
     } catch (error) {
       if (requestId !== this.searchRequestId || controller.signal.aborted || this.suspended) {
@@ -345,7 +350,7 @@ function sidebarHtml(nonce: string): string {
         <button id="copyCommand" type="button" title="Copy Codegraph command" aria-label="Copy Codegraph command">${sidebarIcon("copy")}</button>
       </div>
     </details>
-    <div id="error" class="error" hidden></div>
+    <div id="error" class="error" role="alert" hidden></div>
     <div class="results-bar">
       <div id="meta" class="meta" role="status">Results</div>
       <div id="resultActions" class="actions result-actions" role="group" aria-label="Result actions" hidden>
@@ -466,7 +471,8 @@ function sidebarStyles(): string {
     .row:has(input:checked) { background: var(--vscode-list-inactiveSelectionBackground); color: var(--vscode-list-inactiveSelectionForeground); }
     .row input { width: 14px; height: 14px; min-height: 0; margin: 5px 0; padding: 0; }
     .open-result, .open-result:hover { display: grid; min-width: 0; padding: 2px; text-align: start; color: inherit; background: transparent; font-weight: inherit; }
-    .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
+    mark { background: var(--vscode-editor-findMatchHighlightBackground, #806400); color: inherit; }
+    .title { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
     .detail, .sig { margin-top: 2px; color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
     .kind { color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); border-radius: 999px; padding: 1px 6px; font-size: 10px; margin-right: 4px; }
     @media (max-width: 220px) {
@@ -484,6 +490,8 @@ function sidebarScript(): string {
     const vscode = acquireVsCodeApi();
     let state = { screen: 'checking', results: [], selected: {}, workspacePath: '', query: '', loading: false, loadingQuery: '' };
     let searchTimer = 0;
+    let editedQuery = false;
+    ${getSearchHighlightScript()}
     const els = {
       statusText: document.getElementById('statusText'), workspaceText: document.getElementById('workspaceText'), query: document.getElementById('query'), searchButton: document.getElementById('searchButton'),
       searchForm: document.getElementById('searchForm'), mode: document.getElementById('mode'), kind: document.getElementById('kind'), limit: document.getElementById('limit'),
@@ -491,10 +499,15 @@ function sidebarScript(): string {
       copyPrompt: document.getElementById('copyPrompt'), syncSkills: document.getElementById('syncSkills'), dashboard: document.getElementById('dashboard'), graph: document.getElementById('graph'), refresh: document.getElementById('refresh'),
       error: document.getElementById('error'), commandRow: document.getElementById('commandRow'), commandPreview: document.getElementById('commandPreview'), copyCommand: document.getElementById('copyCommand'), meta: document.getElementById('meta'), results: document.getElementById('results')
     };
+    els.query.addEventListener('input', () => {
+      window.clearTimeout(searchTimer);
+      editedQuery = true;
+    });
     els.searchForm.addEventListener('submit', (event) => { event.preventDefault(); search(); });
     document.getElementById('cancelSearch').addEventListener('click', () => {
       window.clearTimeout(searchTimer); state.loading = false; state.loadingQuery = '';
       vscode.postMessage({type:'cancelSearch'}); render();
+      els.query.focus();
     });
     document.getElementById('searchOptions').addEventListener('input', updateSearchControls);
     els.selectAll.addEventListener('click', toggleAll);
@@ -539,6 +552,7 @@ function sidebarScript(): string {
     window.addEventListener('message', (event) => {
       const message = event.data;
       if (message.type === 'loading') {
+        if (state.loading && state.loadingQuery === message.query) { return; }
         state.loading = true;
         state.loadingQuery = message.query || '';
         render();
@@ -550,6 +564,10 @@ function sidebarScript(): string {
             const key = resultKey(item);
             if (state.selected[key]) { selected[key] = true; }
           }
+        }
+        if (message.screen === 'ready' && message.query && (!editedQuery || state.loadingQuery === els.query.value.trim())) {
+          els.query.value = message.query;
+          editedQuery = false;
         }
         state = { ...message, selected, loading: false, loadingQuery: '' };
         render();
@@ -563,7 +581,6 @@ function sidebarScript(): string {
     }
     function postSearch(query) {
       if (state.screen !== 'ready') { return; }
-      state.selected = {};
       state.loading = true;
       state.loadingQuery = query;
       render();
@@ -579,7 +596,7 @@ function sidebarScript(): string {
       if (!ready) {
         window.clearTimeout(searchTimer);
         els.results.innerHTML = '';
-        if (!checking) { els.query.value = ''; }
+        if (!checking) { els.query.value = ''; editedQuery = false; }
         const noFolder = state.screen === 'noFolder';
         const missing = state.screen === 'missing';
         document.getElementById('setupNoFolder').hidden = !noFolder;
@@ -598,7 +615,7 @@ function sidebarScript(): string {
       els.statusText.title = els.statusText.textContent;
       els.workspaceText.textContent = state.workspaceName || 'Codegraph';
       els.workspaceText.title = state.workspacePath || '';
-      if (!state.loading && state.query && els.query.value !== state.query) { els.query.value = state.query; }
+      els.results.setAttribute('aria-busy', String(state.loading));
       els.error.hidden = !state.error;
       els.error.textContent = state.error || '';
       els.commandRow.hidden = !state.commandPreview;
@@ -647,7 +664,7 @@ function sidebarScript(): string {
       const key = resultKey(item);
       const location = item.file + (item.line ? ':' + item.line : '') + (item.column ? ':' + item.column : '');
       const sig = item.signature || item.detail || '';
-      return '<div class="row"><input type="checkbox" data-check="' + index + '" aria-label="Select ' + escapeHtml(item.name || item.file || 'result') + '"' + (state.selected[key] ? ' checked' : '') + '><button type="button" class="open-result" data-index="' + index + '" title="' + escapeHtml(location) + '"><span class="title"><span class="kind">' + escapeHtml(item.kind || 'symbol') + '</span>' + escapeHtml(item.name || item.file) + '</span><span class="detail">' + escapeHtml(location) + '</span>' + (sig ? '<span class="sig">' + escapeHtml(sig) + '</span>' : '') + '</button></div>';
+      return '<div class="row"><input type="checkbox" data-check="' + index + '" aria-label="Select ' + escapeHtml(item.name || item.file || 'result') + '"' + (state.selected[key] ? ' checked' : '') + '><button type="button" class="open-result" data-index="' + index + '" title="' + escapeHtml(location) + '"><span class="title"><span class="kind">' + escapeHtml(item.kind || 'symbol') + '</span>' + highlightSearch(item.name || item.file, state.query) + '</span><span class="detail">' + highlightSearch(location, state.query) + '</span>' + (sig ? '<span class="sig">' + highlightSearch(sig, state.query) + '</span>' : '') + '</button></div>';
     }
     function emptyStateHtml() {
       if (state.error) {
@@ -717,43 +734,6 @@ function sidebarScript(): string {
 
 function normalizePositiveNumber(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
-}
-
-function commandPreviewFor(
-  workspacePath: string,
-  query: string,
-  mode: SearchMode,
-  kind: string | undefined,
-  limit: number,
-  depth: number,
-): string {
-  if (mode === "symbols") {
-    return [
-      "codegraph",
-      "query",
-      "--json",
-      "--path",
-      workspacePath,
-      "--limit",
-      String(limit),
-      kind ? `--kind ${kind}` : "",
-      query,
-    ].filter(Boolean).join(" ");
-  }
-
-  if (mode === "text") {
-    return ["Codegraph indexed text search", "--workspace", workspacePath, "--limit", String(limit), query].join(" ");
-  }
-
-  if (mode === "files") {
-    return ["codegraph", "files", "--json", "--path", workspacePath, "--format", "flat", "--filter", query, "--limit", String(limit)].join(" ");
-  }
-
-  if (mode === "impact") {
-    return ["codegraph", "impact", "--json", "--path", workspacePath, "--depth", String(depth), query].join(" ");
-  }
-
-  return ["codegraph", mode, "--json", "--path", workspacePath, "--limit", String(limit), query].join(" ");
 }
 
 function indexScreen(status: unknown): "ready" | "missing" {

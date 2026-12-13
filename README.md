@@ -36,6 +36,7 @@ want to use that context without leaving VS Code.
 ## Sidebar and file browsing
 
 - The sidebar keeps search and results together. Expand **Search options** to change the mode, scope, filters or result limit, or copy the last CLI command.
+- In the dashboard, expand **Search options** for the search scope, filters, result limit, impact depth, grouping and CLI preview. Use Left/Right or Home/End on the tabs. Searches finish in the background if you switch tabs. Returning to a saved search restores its page and inspected result when available. The selection count tracks checked rows. With none checked, Copy uses the inspected result.
 - Check a result to include it in a copy, or activate its name to open the source. Selection and copy actions appear beside the result count.
 - The dashboard reads the file list when you open **Indexed Files**. It sends one page at a time and releases the list when you leave the tab.
 
@@ -256,7 +257,9 @@ Use **Back**, **Forward**, and **View → Collapse last expansion** to retrace e
 
 Dashboard and sidebar searches support whole-index, current-folder, and current-file scopes. Open a source file first for the latter two. Optional includes/excludes accept comma-separated `*`, `**`, and `?` patterns, such as `src/**/*.ts` and `*.test.ts, **/generated/**`. Use **Group by file**, match highlighting, and the source inspector to compare results. **Stop** cancels the current operation.
 
-Symbol and relationship searches rank up to 200 CLI candidates before applying scope filters, so refine the name when a narrow scope returns no results. Text search reads only indexed files up to 1.5 MB. Search restoration saves inputs and selection keys, never result payloads or source text. On Windows, shell punctuation in queries is rejected for command-script wrappers; text mode can search punctuation directly in indexed file contents.
+Symbol and relationship searches apply scope filters and ranking to up to 200 CLI candidates, so refine the name when a narrow scope returns no results. Text search reads only indexed files up to 1.5 MB. Search restoration saves inputs and selection keys, never result payloads or source text. On Windows, shell punctuation in queries is rejected for command-script wrappers; text mode can search punctuation directly in indexed file contents.
+
+The CLI timeout is 90 seconds for Windows command scripts and 30 seconds for other executables. Stopping a search dismisses it while the extension terminates its process tree on Windows.
 
 | Command | Purpose |
 | --- | --- |

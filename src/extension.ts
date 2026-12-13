@@ -2,12 +2,10 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   CodegraphFileResult,
-  CodegraphSearchResult,
   clearCodegraphCache,
   findCodegraphWorkspace,
   getCodegraphStatus,
   listCodegraphFiles,
-  queryCodegraph,
   resolveResultUri,
 } from "./codegraphCli";
 import { notifyCodegraphUpdate } from "./codegraphChangelog";
@@ -33,7 +31,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand("codegraph.openDashboard", () => openDashboard(context, sidebarView)),
     vscode.commands.registerCommand("codegraph.openGraph", () => openGraph(context)),
-    vscode.commands.registerCommand("codegraph.search", () => searchSymbols(sidebarView)),
+    vscode.commands.registerCommand("codegraph.search", () => searchSymbols()),
     vscode.commands.registerCommand("codegraph.showStatus", showStatus),
     vscode.commands.registerCommand("codegraph.listFiles", listIndexedFiles),
     vscode.commands.registerCommand("codegraph.refresh", () => refreshStatus(true)),
@@ -80,7 +78,7 @@ async function openGraph(context: vscode.ExtensionContext): Promise<void> {
   CodegraphGraphPanel.open(context, workspace);
 }
 
-async function searchSymbols(sidebarView?: LazyCodegraphSidebarView): Promise<void> {
+async function searchSymbols(): Promise<void> {
   const workspace = await requireCodegraphWorkspace();
   if (!workspace) {
     return;
@@ -341,17 +339,6 @@ async function runCommand<T>(label: string, command: () => Thenable<T>): Promise
   }
 }
 
-async function openResult(workspacePath: string, result: CodegraphSearchResult): Promise<void> {
-  const document = await vscode.workspace.openTextDocument(resolveResultUri(workspacePath, result.file));
-  const editor = await vscode.window.showTextDocument(document, { preview: false });
-  const line = Math.max((result.line ?? 1) - 1, 0);
-  const column = Math.max((result.column ?? 1) - 1, 0);
-  const position = new vscode.Position(line, column);
-
-  editor.selection = new vscode.Selection(position, position);
-  editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
-}
-
 function getErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
@@ -384,19 +371,6 @@ function getNumber(value: Record<string, unknown>, key: string): number | undefi
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function toSearchPickItem(workspacePath: string, result: CodegraphSearchResult): vscode.QuickPickItem & { result: CodegraphSearchResult } {
-  const relativePath = path.relative(workspacePath, resolveResultUri(workspacePath, result.file).fsPath);
-  const location = result.line ? `${relativePath}:${result.line}` : relativePath;
-  const detail = [result.signature ?? result.detail, location].filter(Boolean).join(" | ");
-
-  return {
-    label: result.name,
-    description: result.kind ? `${result.kind} | ${location}` : location,
-    detail,
-    result,
-  };
 }
 
 function toFilePickItem(workspacePath: string, file: CodegraphFileResult): vscode.QuickPickItem & { file: CodegraphFileResult } {

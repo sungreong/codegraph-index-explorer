@@ -50,6 +50,38 @@ other.send({type:'state',active:true,workspacePath:'C:/another',files:[],status:
 assert.equal(other.messages.some(item=>item.type==='search'),false);
 assert.equal(other.elements.get('query').value,'');
 
+const interactions = runtime();
+const activeWorkspace = {type:'state', active:true, workspacePath:'C:/workspace', workspaceGeneration:1};
+interactions.send(activeWorkspace);
+const execute = code => vm.runInContext(code, interactions.context);
+const results = Array.from({length:32}, (_,i)=>({name:'item'+i,file:'src/'+i+'.ts',line:1}));
+interactions.elements.get('query').value = 'item';
+interactions.elements.get('searchForm').listeners.submit({preventDefault(){}});
+execute("activateTab('files')");
+interactions.send({type:'searchResults',requestId:1,query:'item',results});
+assert.equal(execute('state.activeTab'),'files','background results must not change tabs');
+assert.equal(interactions.elements.get('selectionCount').textContent,'0 selected');
+assert.equal(interactions.elements.get('copySelectedLocations').disabled,false,'the inspected item is the fallback');
+execute("activateTab('search')");
+execute('postRelationshipSummaryRequest(state.results[0])');
+execute('postRelationshipSummaryRequest(state.results[1])');
+execute('postRelationshipSummaryRequest(state.results[0])');
+assert.equal(interactions.messages.filter(m=>m.type==='relationshipSummary').length,3,'an interrupted lookup can be retried');
+interactions.elements.get('resultsNext').listeners.click();
+const resumed = runtime(interactions.persisted);
+resumed.send(activeWorkspace);
+resumed.send({type:'searchResults',requestId:1,query:'item',results});
+assert.equal(resumed.elements.get('resultsPage').textContent,'2 / 2');
+assert.equal(vm.runInContext('state.selectedResult.name',resumed.context),'item25');
+execute("loadRelatedFromInspector('callers',state.selectedResult); activateTab('search')");
+interactions.send({type:'relatedResults',requestId:1,symbol:'item25',mode:'callers',results:[]});
+assert.equal(execute('state.activeTab'),'search');
+interactions.send({...activeWorkspace,workspacePath:'C:/another',workspaceGeneration:2});
+interactions.send({type:'searchResults',requestId:1,query:'old',results});
+assert.equal(execute('state.results.length'),0);
+assert.equal(execute('state.relatedSymbol'),'');
+assert.equal(interactions.elements.get('query').value,'');
+
 const browser = runtime();
 const workspaceState = {type:'state', active:true, workspacePath:'C:/workspace', workspaceGeneration:1};
 browser.send(workspaceState);

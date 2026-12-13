@@ -8,6 +8,7 @@ export function getDashboardScript(): string {
       ['results','related','relationshipSummaries','selectedResult','selectedResultKeys'].forEach(key => { delete savedState.dashboard[key]; });
     }
     let state = {
+      activeTab: 'search',
       files: [],
       fileTotal: 0,
       filePageRequested: false,
@@ -29,7 +30,7 @@ export function getDashboardScript(): string {
       resultPageSize: 25,
       ...(savedState && savedState.dashboard ? {inputs:savedState.dashboard.inputs,
         selectedResultKey:savedState.dashboard.selectedResultKey,
-        resultPageSize:savedState.dashboard.resultPageSize, filePageSize:savedState.dashboard.filePageSize} : {})
+        resultPageSize: validPageSize(savedState.dashboard.resultPageSize), filePageSize: validPageSize(savedState.dashboard.filePageSize)} : {})
     };
     ${getDashboardSearchScript()}
     const els = {
@@ -49,7 +50,18 @@ export function getDashboardScript(): string {
       selectVisibleResults: document.getElementById('selectVisibleResults'), copySelectedLocations: document.getElementById('copySelectedLocations'),
       copyAgentPrompt: document.getElementById('copyAgentPrompt'), agentQuestion: document.getElementById('agentQuestion')
     };
-    document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => activateTab(tab.dataset.tab)));
+    const tabs = [...document.querySelectorAll('.tab[data-tab]')];
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => activateTab(tab.dataset.tab));
+      tab.addEventListener('keydown', event => {
+        const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length,
+          Home: 0, End: tabs.length - 1 }[event.key];
+        if (!Number.isInteger(next)) { return; }
+        event.preventDefault();
+        activateTab(tabs[next].dataset.tab);
+        tabs[next].focus();
+      });
+    });
     document.getElementById('searchForm').addEventListener('submit', (event) => {
       event.preventDefault();
       const query = els.query.value.trim();
@@ -114,11 +126,12 @@ export function getDashboardScript(): string {
         if (message.workspaceGeneration !== state.workspaceGeneration || !message.active) {
           resetFilePage();
         }
-        if (state.workspacePath && state.workspacePath !== message.workspacePath) {
-          state.results = []; state.related = []; state.selectedResult = undefined;
-          state.relationshipSummaries = {}; searchRestorePending = true;
+        const changedWorkspace = state.workspacePath && state.workspacePath !== message.workspacePath;
+        if (changedWorkspace || (state.active && !message.active)) {
+          clearSearchContext();
+          searchRestorePending = true;
         }
-        state = { ...state, ...message };
+        state = { ...state, workspacePath: undefined, workspaceName: undefined, error: undefined, status: undefined, ...message };
         resetRelationshipSummariesIfContextChanged();
         restoreSearchUi(message);
         renderState();
@@ -129,16 +142,21 @@ export function getDashboardScript(): string {
         if (message.requestId && message.requestId !== state.searchRequestId) { return; }
         state.searchLoading = false;
         state.results = message.results || [];
-        state.relationshipSummaries = {}; state.selectedResult = undefined;
+        clearTimeout(state.relationshipTimer);
+        state.relationshipSummaries = {}; state.pendingSummaryKey = ''; state.selectedResult = undefined;
         state.completedQuery = message.query || els.query.value.trim();
+        state.searchError = message.error;
         searchPreviewKey = ''; searchPreviewText = ''; searchPreviewGeneration++;
         document.getElementById('searchNotice').textContent = message.notice || '';
-        document.getElementById('searchRecovery').hidden = Boolean(state.results.length || message.error);
+        const recovery = document.getElementById('searchRecovery');
+        recovery.hidden = Boolean(state.results.length || message.error);
+        recovery.querySelectorAll('[data-search-recovery]').forEach(button => {
+          button.hidden = button.dataset.searchRecovery === (message.mode || els.modeFilter.value);
+        });
         state.selectedResultKeys = {};
-        state.resultPage = 1;
+        state.resultPage = restoredResultPage; restoredResultPage = 1;
         setError(els.searchError, message.error);
-        activateTab('search');
-        renderResults();
+        renderResults('keep');
         persistDashboardState();
       }
       if (message.type === 'filesResults') {
@@ -158,12 +176,13 @@ export function getDashboardScript(): string {
         state.relatedMode = message.mode;
         state.relatedSymbol = message.symbol;
         state.relatedError = message.error;
-        activateTab('context');
         renderContext();
         persistDashboardState();
       }
       if (message.type === 'relationshipSummary') {
         const cacheKey = message.cacheKey || message.symbol;
+        if (state.pendingSummaryKey !== cacheKey) { return; }
+        state.pendingSummaryKey = '';
         if (Object.keys(state.relationshipSummaries).length >= 20 && !state.relationshipSummaries[cacheKey]) { state.relationshipSummaries = {}; }
         state.relationshipSummaries[cacheKey] = message;
         updateRowRelationshipBadges(cacheKey);
@@ -190,7 +209,7 @@ export function getDashboardScript(): string {
       if (state.activeTab) { activateTab(state.activeTab); }
     }
     function setWorkspaceControlsEnabled(enabled) {
-      document.querySelectorAll('#searchForm input, #searchForm select, #searchForm button, .option-grid input, .option-grid select, .agent-copy-panel input, .agent-copy-panel button, #tab-files input, #tab-files select, #tab-files button, #openGraph').forEach((element) => { element.disabled = !enabled; });
+      document.querySelectorAll('#searchForm input, #searchForm select, #searchForm button, .search-filter-grid input, .search-filter-grid select, .option-grid input, .option-grid select, .agent-copy-panel input, .agent-copy-panel button, #tab-files input, #tab-files select, #tab-files button, #openGraph').forEach((element) => { element.disabled = !enabled; });
     }
     function renderSetupState() {
       const error = state.error ? '<p>' + escapeHtml(state.error) + '</p>' : '';
@@ -216,6 +235,7 @@ export function getDashboardScript(): string {
         const active = tab.dataset.tab === name;
         tab.classList.toggle('active', active);
         tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
       });
       document.querySelectorAll('.tab-panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'tab-' + name));
       state.activeTab = name;
@@ -294,6 +314,7 @@ export function getDashboardScript(): string {
     function renderFiles() {
       const files = state.files || [];
       const totalPages = Math.max(1, Math.ceil(state.fileTotal / (state.filePageSize || 25)));
+      els.files.setAttribute('aria-busy', String(state.filesLoading));
       els.filesCount.textContent = state.filesLoading ? 'Loading files…' : state.fileTotal.toLocaleString() + ' files';
       els.filesPage.textContent = state.filePage + ' / ' + totalPages;
       els.filesJump.max = String(totalPages);
@@ -315,6 +336,11 @@ export function getDashboardScript(): string {
       const grouped = document.getElementById('groupByFile').checked;
       const results = grouped ? [...(state.results || [])].sort((a,b)=>a.file.localeCompare(b.file)) : state.results || [];
       document.getElementById('cancelSearch').disabled = !state.searchLoading;
+      els.results.setAttribute('aria-busy', String(state.searchLoading));
+      if (selectionHint === 'keep' && state.selectedResultKey) {
+        const index = results.findIndex(item => relationshipKey(item) === state.selectedResultKey);
+        if (index >= 0) { state.resultPage = Math.floor(index / state.resultPageSize) + 1; }
+      }
       const page = paginate(results, state.resultPage, state.resultPageSize);
       state.visibleResults = page.items;
       state.resultPage = page.page; els.resultsCount.textContent = (state.searchLoading ? 'Searching... | ' : '') + results.length.toLocaleString() + ' results'; els.resultsPage.textContent = page.page + ' / ' + page.totalPages;
@@ -328,6 +354,7 @@ export function getDashboardScript(): string {
         state.visibleResults = [];
         els.results.innerHTML = state.searchLoading
           ? '<div class="empty"><strong>Searching Codegraph...</strong><p>Matches will appear with exact file, line, and relationship actions.</p></div>'
+          : state.searchError ? '<div class="empty">Check the search settings and try again.</div>'
           : state.completedQuery ? '<div class="empty"><strong>No matches for “' + escapeHtml(state.completedQuery) + '”.</strong><p>Try the search mode and scope options above.</p></div>'
           : '<div class="empty"><strong>Search, inspect, hand off.</strong><p>Find a symbol, inspect callers/callees/impact, then open the exact location or copy an agent-ready prompt.</p><div class="empty-actions"><button class="ghost" type="button" data-dashboard-action="sample-search" data-query="extension">Try search: extension</button><button class="ghost" type="button" data-dashboard-action="load-files">Browse indexed files</button><button class="ghost" type="button" data-dashboard-action="file-graph">Open file graph</button></div></div>';
         renderSelection();
@@ -354,7 +381,7 @@ export function getDashboardScript(): string {
       const selected = role === 'option' ? ' aria-selected="false"' : '';
       return '<div class="row" role="' + role + '"' + selected + ' tabindex="0" data-action="' + item.action + '" data-index="' + item.index + '">' +
         selectionCheckboxHtml(item) +
-        '<div><div class="row-title">' + (item.action === 'openResult' ? highlightSearch(item.title) : escapeHtml(item.title)) + '</div><div class="row-detail">' + (item.action === 'openResult' ? highlightSearch(item.detail || '') : escapeHtml(item.detail || '')) + '</div>' + relationshipRowHtml(item) + '</div>' +
+        '<div><div class="row-title">' + (item.action === 'openResult' ? highlightSearch(item.title, state.completedQuery) : escapeHtml(item.title)) + '</div><div class="row-detail">' + (item.action === 'openResult' ? highlightSearch(item.detail || '', state.completedQuery) : escapeHtml(item.detail || '')) + '</div>' + relationshipRowHtml(item) + '</div>' +
         '<div class="row-side"><div class="badge">' + escapeHtml(item.badge) + '</div>' + actionButtons(item) + previewButton(item) + '</div>' +
         '<div class="inline-detail" hidden></div></div>';
     }
@@ -443,6 +470,7 @@ export function getDashboardScript(): string {
       }));
     }
     function selectResultRow(container, row, item) {
+      if (state.selectedResult === item && row.classList.contains('selected')) { return; }
       state.selectedResult = item;
       state.selectedResultKey = relationshipKey(item);
       container.querySelectorAll('.row.selected').forEach((element) => element.classList.remove('selected'));
@@ -491,6 +519,7 @@ export function getDashboardScript(): string {
       return true;
     }
     function handleDashboardShortcut(event) {
+      if (state.activeTab !== 'search' || !state.active) { return; }
       if (!(event.ctrlKey || event.metaKey) || event.altKey) { return; }
       const key = event.key.toLowerCase();
       if (key === 'enter' && openSelectedResult()) {
@@ -546,14 +575,17 @@ export function getDashboardScript(): string {
       renderResults();
     }
     function renderCopyControls() {
-      const selectedCount = selectedResultItems().length;
+      const selectedCount = Object.keys(state.selectedResultKeys).length;
+      const canCopy = selectedCount > 0 || Boolean(state.selectedResult);
       const visible = state.visibleResults || [];
       const allVisibleSelected = visible.length > 0 && visible.every((item) => isResultSelected(item));
       els.selectionCount.textContent = selectedCount.toLocaleString() + ' selected';
-      els.copySelectedLocations.disabled = selectedCount === 0;
-      els.copyAgentPrompt.disabled = selectedCount === 0;
+      els.copySelectedLocations.disabled = !canCopy;
+      els.copyAgentPrompt.disabled = !canCopy;
       els.selectVisibleResults.disabled = visible.length === 0;
-      els.selectVisibleResults.textContent = allVisibleSelected ? 'Clear Page' : 'Select Page';
+      const label = els.selectVisibleResults.querySelector('span');
+      if (label) { label.textContent = allVisibleSelected ? 'Clear Page' : 'Select Page'; }
+      els.selectVisibleResults.setAttribute('aria-pressed', String(allVisibleSelected));
     }
     function copySelectedResults(kind) {
       const items = selectedResultItems();
@@ -644,6 +676,7 @@ export function getDashboardScript(): string {
       const context = relationshipSummaryFreshnessKey();
       if (state.relationshipSummaryContext !== context) {
         state.relationshipSummaries = {};
+        state.pendingSummaryKey = '';
         state.relationshipSummaryContext = context;
       }
     }
@@ -669,6 +702,9 @@ export function getDashboardScript(): string {
     function postRelationshipSummaryRequest(item) {
       const cacheKey = relationshipKey(item);
       if (!item || !item.name || state.relationshipSummaries[cacheKey]) { return; }
+      // The host cancels the previous summary when a new one starts.
+      if (state.pendingSummaryKey) { delete state.relationshipSummaries[state.pendingSummaryKey]; }
+      state.pendingSummaryKey = cacheKey;
       state.relationshipSummaries[cacheKey] = { loading: true };
       updateRowRelationshipBadges(cacheKey);
       vscode.postMessage({ type: 'relationshipSummary', symbol: item.name, cacheKey, limit: 5, depth: Number(els.depthInput.value) || 2 });
@@ -747,6 +783,7 @@ export function getDashboardScript(): string {
       ].join(' | ');
     }
     function renderContext() {
+      if (state.relatedLoading) { return; }
       if (state.relatedError) { els.context.innerHTML = '<div class="error">' + escapeHtml(state.relatedError) + '</div>'; return; }
       if (!state.relatedMode || !state.relatedSymbol) {
         renderContextEmptyState();
@@ -802,6 +839,7 @@ export function getDashboardScript(): string {
       if (state.filePageSize) { els.filesPageSize.value = String(state.filePageSize); }
       syncSearchControls();
     }
+    function validPageSize(value) { return [10, 25, 50].includes(value) ? value : 25; }
     function paginate(items, page, pageSize) {
       const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
       const safePage = Math.min(Math.max(1, page), totalPages);
@@ -809,8 +847,8 @@ export function getDashboardScript(): string {
       return { page: safePage, totalPages, items: items.slice(start, start + pageSize) };
     }
     function renderPageNumbers(container, page, totalPages, onSelect) {
-      const pages = compactPages(page, totalPages);
-      container.innerHTML = pages.map((item) => item === 'gap' ? '<span>...</span>' : '<button class="ghost page-number' + (item === page ? ' active' : '') + '" type="button" data-page="' + item + '">' + item + '</button>').join('');
+      const pages = totalPages > 1 ? compactPages(page, totalPages) : [];
+      container.innerHTML = pages.map((item) => item === 'gap' ? '<span>...</span>' : '<button class="ghost page-number' + (item === page ? ' active' : '') + '"' + (item === page ? ' aria-current="page"' : '') + ' type="button" data-page="' + item + '">' + item + '</button>').join('');
       container.querySelectorAll('[data-page]').forEach((button) => button.addEventListener('click', () => onSelect(Number(button.dataset.page))));
     }
     function compactPages(page, totalPages) {
@@ -821,7 +859,7 @@ export function getDashboardScript(): string {
       return result;
     }
     function handleLoadingMessage(message) {
-      if (message.target === 'search' && message.requestId === state.searchRequestId) {
+      if (message.target === 'search' && message.requestId === state.searchRequestId && !state.searchLoading) {
         state.searchLoading = true;
         renderResults();
       }
@@ -834,7 +872,13 @@ export function getDashboardScript(): string {
         els.context.innerHTML = '<div class="empty">' + escapeHtml(message.message || 'Loading Codegraph context...') + '</div>';
       }
     }
-    function setSearchLoading(query) { state.searchLoading = true; setError(els.searchError, undefined); renderResults(); }
+    function setSearchLoading(query) {
+      state.searchLoading = true;
+      document.getElementById('searchRecovery').hidden = true;
+      document.getElementById('searchNotice').textContent = 'Searching for “' + query + '”…';
+      setError(els.searchError, undefined);
+      renderResults();
+    }
     function setError(element, message) { element.hidden = !message; element.textContent = message || ''; }
     function formatNumber(value) { return typeof value === 'number' ? value.toLocaleString() : '-'; }
     function trimLabel(value, length) { const text = String(value || ''); return text.length > length ? text.slice(0, length - 1) + '...' : text; }
